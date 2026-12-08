@@ -7,6 +7,7 @@ Admin JWT 인증 불필요 (사용자 신원은 OIDC JWT 자체로).
 """
 from __future__ import annotations
 
+import structlog
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import Depends
@@ -22,6 +23,22 @@ from app.services.oidc_service import (
 )
 
 router = APIRouter(prefix="/v1/auth", tags=["OIDC Auth"])
+logger = structlog.get_logger()
+
+
+def _client_ip(request: Request) -> str:
+    """로그인 이벤트에 남길 출발지 IP.
+
+    X-Forwarded-For 의 **마지막** 값을 쓴다 — ALB 가 자기가 본 피어 IP 를 끝에 덧붙이므로 위조할 수 없는 값은 그것이다
+    (첫 값은 클라이언트가 임의로 넣을 수 있다). 헤더가 없으면(직접 접속·테스트) request.client.host.
+    VPN/NAT 경유 사용자는 그 장치의 주소로 보일 수 있다 — 사용자 식별은 sso_subject 로.
+    """
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        last = xff.rsplit(",", 1)[-1].strip()
+        if last:
+            return last
+    return request.client.host if request.client else "0.0.0.0"
 
 
 def _oidc_error(status_code: int, err_type: str, message: str) -> HTTPException:
@@ -89,7 +106,7 @@ async def exchange_oidc_jwt(
             token=token,
             device_name=body.device_name,
             sso_session_expires_at=body.sso_session_expires_at,
-            ip_address=request.client.host if request.client else "0.0.0.0",
+            ip_address=_client_ip(request),
             request_id=request.headers.get("x-request-id", ""),
         )
     except OIDCAuthError as e:
@@ -97,4 +114,9 @@ async def exchange_oidc_jwt(
     except OIDCNotProvisionableError as e:
         raise _oidc_error(403, "not_provisionable", str(e))
     except OIDCConfigError as e:
+        # IdP(discovery/JWKS) 장애 — 신원을 알 수 없으므로 결과·사유·출발지만 남긴다(서비스 쪽 oidc.exchange 와 같은 이벤트명).
+        logger.info(
+            "oidc.exchange", result="error", reason="idp_unavailable", sso_subject=None, email=None,
+            client=body.device_name, ip=_client_ip(request), request_id=request.headers.get("x-request-id", ""),
+        )
         raise _oidc_error(503, "idp_unavailable", str(e))

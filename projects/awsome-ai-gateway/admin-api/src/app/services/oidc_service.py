@@ -99,6 +99,34 @@ class OIDCService:
     # Public API
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _log_exchange(
+        result: str,
+        reason: str | None = None,
+        *,
+        sub: str | None = None,
+        email: str | None = None,
+        device_name: str | None = None,
+        ip_address: str = "",
+        request_id: str = "",
+    ) -> None:
+        """로그인(JWT→VK 교환) 이벤트 1줄 — 누가·언제·어디서·결과. 토큰/VK 는 절대 기록하지 않는다.
+
+        result: ok | denied | error. reason: invalid_token | missing_claim | not_provisionable:<사유> |
+        user_deactivated | no_matching_team_group | idp_unavailable. email 은 CloudWatch Logs 데이터 보호 정책을 쓰는 배포에서는
+        무권한 조회에서 마스킹된다.
+        """
+        logger.info(
+            "oidc.exchange",
+            result=result,
+            reason=reason,
+            sso_subject=sub,
+            email=email,
+            client=device_name,
+            ip=ip_address,
+            request_id=request_id,
+        )
+
     async def exchange_jwt_for_vk(
         self,
         session: AsyncSession,
@@ -114,9 +142,11 @@ class OIDCService:
         settings = get_settings()
 
         # 1. JWT 검증
+        log = dict(device_name=device_name, ip_address=ip_address, request_id=request_id)
         try:
             claims = await self._verifier.verify_async(token, self._http_client)
         except OIDCVerifyError as e:
+            self._log_exchange("denied", "invalid_token", **log)
             raise OIDCAuthError(str(e)) from e
         except OIDCConfigError as e:
             # IDP discovery / JWKS unreachable. 503 에 매핑되도록 별도 예외로 던짐.
@@ -131,6 +161,7 @@ class OIDCService:
             groups = [groups]
 
         if not sub:
+            self._log_exchange("denied", "missing_claim", email=email or None, **log)
             raise OIDCAuthError(f"missing claim: {settings.OIDC_USER_ID_CLAIM}")
         if not email:
             # email claim 없는 토큰(Cognito access_token 등) → preferred_username 시도.
@@ -142,12 +173,17 @@ class OIDCService:
 
         # 3. 게이팅 (옵션)
         if settings.OIDC_REQUIRED_GROUP and settings.OIDC_REQUIRED_GROUP not in groups:
+            self._log_exchange("denied", "not_provisionable:required_group_missing", sub=str(sub), email=str(email), **log)
             raise OIDCNotProvisionableError(
                 f"required_group_missing: {settings.OIDC_REQUIRED_GROUP}"
             )
 
         # 4. 팀 결정 (필요 시 자동 생성)
-        team_id = await self._resolve_team(session, groups)
+        try:
+            team_id = await self._resolve_team(session, groups)
+        except OIDCNotProvisionableError as e:
+            self._log_exchange("denied", str(e), sub=str(sub), email=str(email), **log)
+            raise
 
         # 5. Role 결정
         role = self._derive_role(email, groups)
@@ -201,6 +237,7 @@ class OIDCService:
                         user.role = kept_role
 
         if not user.is_active:
+            self._log_exchange("denied", "user_deactivated", sub=str(sub), email=str(email), **log)
             raise OIDCNotProvisionableError("user_deactivated")
 
         # 8. VK 발급 — OIDC 흐름은 spec 에 따라 짧은 TTL (default 24h) 명시.
@@ -229,6 +266,7 @@ class OIDCService:
         if redis is not None:
             await CLIService._cache_for_gateway(redis, user, user_budget)
 
+        self._log_exchange("ok", None, sub=str(sub), email=str(email), **log)
         return VirtualKeyIssueResponse(
             virtual_key=key_result.virtual_key or "",
             expires_at=key_result.expires_at,
