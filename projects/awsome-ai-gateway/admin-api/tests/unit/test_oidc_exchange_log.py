@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import structlog
 from structlog.testing import capture_logs
 
 from app.core.oidc_verifier import OIDCConfigError, OIDCVerifyError

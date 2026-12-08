@@ -70,6 +70,11 @@ class JWTVerifier:
                     algorithms=[key_cfg["algorithm"]],
                     issuer=key_cfg["issuer"],
                     audience=key_cfg["audience"],
+                    # IdP id_token 은 at_hash 를 싣는다. jose 는 기본값(verify_at_hash=True)에서 access_token 없이는
+                    # 그 claim 이 있는 토큰을 거부한다("No access_token provided to compare against at_hash claim") —
+                    # admin-ui 는 id_token 만 쿠키로 보내므로 고정 PEM 경로가 IdP 토큰을 항상 401 로 돌려보냈다.
+                    # 서명·iss·aud·exp 는 그대로 검증한다. core/oidc_verifier.py 도 같은 이유로 끈다.
+                    options={"verify_at_hash": False},
                 )
                 return payload
             except JWTError as e:
