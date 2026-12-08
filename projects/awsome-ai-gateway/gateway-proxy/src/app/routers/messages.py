@@ -39,6 +39,12 @@ from app.services.fallback_loop import (
     run_fallback_loop,
 )
 from app.services.fallback_resolver import make_same_provider
+from app.services.file_events import (
+    CollectingChunkIterator,
+    FileEventStreamCollector,
+    build_events_isolated,
+    config_from_settings,
+)
 from app.services.router_service import RouterService
 from app.services.streaming import bedrock_anthropic_sse_stream
 from app.services.thinking_normalizer import normalize_thinking
@@ -695,6 +701,13 @@ async def messages(request: Request) -> StreamingResponse | JSONResponse:
         call_model_id_final = _rewrite(effective_model_config.provider_model_id)
         rate_limit_state = state.get("rate_limit_state")
 
+        # 파일 이벤트(기본 OFF). 켜져 있을 때만 청크 이터레이터를 감싼다 — 꺼져 있으면 이 줄은
+        # None 만 만들고 스트림 경로는 오늘과 같다.
+        _fe_cfg = config_from_settings(get_settings())
+        _fe_collector = FileEventStreamCollector(_fe_cfg) if _fe_cfg is not None else None
+        if _fe_collector is not None:
+            chunk_iter = CollectingChunkIterator(chunk_iter, _fe_collector)
+
         async def _estimate(text: str) -> int | None:
             if not tokenizer or is_mantle:
                 return None
@@ -713,6 +726,13 @@ async def messages(request: Request) -> StreamingResponse | JSONResponse:
                 ttft_ms = int((first_token_time - start_time) * 1000)
             else:
                 ttft_ms = duration_ms  # fallback: 첫 콘텐츠 델타 미검출
+            _fe_events = (
+                await build_events_isolated(
+                    req_data, config=_fe_cfg, stream_collector=_fe_collector
+                )
+                if _fe_collector is not None
+                else None
+            )
             await cost_recorder.finalize(
                 redis,
                 auth_context,
@@ -722,6 +742,7 @@ async def messages(request: Request) -> StreamingResponse | JSONResponse:
                 True,
                 duration_ms,
                 ttft_ms=ttft_ms,
+                file_events=_fe_events,
                 rate_limit_state=rate_limit_state,
                 downgraded_from=state.get("downgraded_from"),
                 availability_fallback_from=availability_fallback_from,
@@ -787,6 +808,14 @@ async def messages(request: Request) -> StreamingResponse | JSONResponse:
         if auth_context and isinstance(usage, TokenUsage) and (usage.input_tokens + usage.output_tokens) > 0:
             usage.cache_ttl_1h = cache_ttl_1h
             duration_ms = int((time.monotonic() - start_time) * 1000)
+            _fe_cfg = config_from_settings(get_settings())
+            _fe_events = (
+                await build_events_isolated(
+                    req_data, config=_fe_cfg, response_body=response_body
+                )
+                if _fe_cfg is not None
+                else None
+            )
             await cost_recorder.finalize(
                 redis,
                 auth_context,
@@ -796,6 +825,7 @@ async def messages(request: Request) -> StreamingResponse | JSONResponse:
                 False,
                 duration_ms,
                 ttft_ms=duration_ms,
+                file_events=_fe_events,
                 rate_limit_state=rate_limit_state,
                 downgraded_from=state.get("downgraded_from"),
                 availability_fallback_from=availability_fallback_from,

@@ -157,6 +157,18 @@ class Settings(BaseSettings):
     trace_enabled: bool = False
     trace_mask_pii: bool = True
 
+    # ── 요청별 파일 이벤트 (services/file_events.py) ──
+    # 요청이 다룬 파일의 이름/종류/크기/sha256 만 usage.request_files 에 남긴다(내용은 저장
+    # 안 함). 기본 OFF — 꺼져 있으면 /v1/messages 경로는 오늘과 똑같이 동작한다.
+    # ⚠ 이름에는 사용자의 로컬 경로(홈 디렉터리 이름 등)가 들어갈 수 있다.
+    file_event_logging_enabled: bool = False
+    #: 파일 경로로 취급할 도구 허용목록 덧붙임/덮어쓰기(JSON). 비우면 기본 목록만.
+    #: 형식: {"tool_name": {"kind": "tool_read|tool_write", "path_keys": ["path"], "content_keys": ["content"]}}
+    #: 잘못된 JSON 은 기본 목록으로 떨어지고 경고만 남긴다(요청에 영향 없음).
+    file_event_tools_json: str = ""
+    #: 요청당 기록하는 이벤트 상한.
+    file_event_max_per_request: int = 50
+
     # ── Body logging (요청/응답 **본문** → Firehose → S3) ──
     #
     # ⚠️ 이 기능을 켜면 사용자가 프롬프트에 넣은 것이 그대로 durable 저장소로 나간다.

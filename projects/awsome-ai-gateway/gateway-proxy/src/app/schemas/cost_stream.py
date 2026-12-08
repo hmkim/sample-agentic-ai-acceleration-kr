@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -66,6 +67,9 @@ class CostStreamEntry(BaseModel):
     # 알려 준다. 기본 None 이라 구버전 엔트리도 파싱되고, 워커가 구버전이면(extra 무시) 조용히
     # 버려질 뿐 과금에는 영향이 없다.
     aws_account_id: str | None = None
+    # 요청별 파일 이벤트(마이그레이션 0046, services/file_events.py). 기능 OFF/이벤트 없음이면
+    # None. worker 가 usage.request_files 에 쓴다. 구 worker 는 모르는 필드를 버린다.
+    files: list[dict[str, Any]] | None = None
 
     schema_version: int = Field(default=2)
 
@@ -99,6 +103,7 @@ class CostStreamEntry(BaseModel):
         client: str | None = None,
         context_tier: str | None = None,
         aws_account_id: str | None = None,
+        files: list[dict[str, Any]] | None = None,
     ) -> CostStreamEntry:
         now = datetime.now(tz=UTC)
         return cls(
@@ -140,4 +145,5 @@ class CostStreamEntry(BaseModel):
             client=client,
             context_tier=context_tier,
             aws_account_id=aws_account_id,
+            files=files or None,
         )
