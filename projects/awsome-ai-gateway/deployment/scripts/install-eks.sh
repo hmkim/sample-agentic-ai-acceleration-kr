@@ -46,6 +46,17 @@ DEPLOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TF_DIR="$DEPLOY_DIR/terraform/environments/llm-gateway-$ENV"
 CHART_DIR="$DEPLOY_DIR/charts/llm-gateway"
 VALUES_FILE="$CHART_DIR/values-eks-fargate-$ENV.yaml"
+# 배포 자리 전용 덮어쓰기(이미지 태그, Ingress 설정 등)를 추적 파일을 고치지 않고 얹는다.
+#   EXTRA_VALUES_FILE=/path/to/overrides.yaml ./install-eks.sh dev
+# helm 은 뒤에 온 --values 가 앞의 값을 덮으므로 이 파일이 환경 values 보다 우선한다.
+VALUES_ARGS=(--values "$VALUES_FILE")
+if [ -n "${EXTRA_VALUES_FILE:-}" ]; then
+    if [ ! -f "$EXTRA_VALUES_FILE" ]; then
+        echo "ERROR: EXTRA_VALUES_FILE not found: $EXTRA_VALUES_FILE" >&2
+        exit 1
+    fi
+    VALUES_ARGS+=(--values "$EXTRA_VALUES_FILE")
+fi
 RELEASE_NAME="llm-gateway"
 NAMESPACE="llm-gateway"
 
@@ -415,7 +426,7 @@ helm_install() {
     # 읽기는 helm 에게 맡긴다 — YAML 을 직접 파싱하면 인라인 주석·flow 스타일
     # (["a","b"])·차트 기본값 상속에서 조용히 틀린 목록이 나온다(실제로 겪음).
     local rendered
-    if ! rendered=$(helm template "$RELEASE_NAME" "$CHART_DIR" -f "$VALUES_FILE" 2>&1); then
+    if ! rendered=$(helm template "$RELEASE_NAME" "$CHART_DIR" "${VALUES_ARGS[@]}" 2>&1); then
         err "helm template 실패 — values 를 렌더할 수 없어 STS 허용 리전을 확정할 수 없음:"
         printf '%s\n' "$rendered" | tail -5 >&2
         exit 1
@@ -501,7 +512,7 @@ helm_install() {
         warn "DEBUG_MODE=true → 실패 시 rollback 하지 않음 (리소스 유지, logs 조사 가능)"
         helm upgrade --install "$RELEASE_NAME" "$CHART_DIR" \
             --namespace "$NAMESPACE" \
-            --values "$VALUES_FILE" \
+            "${VALUES_ARGS[@]}" \
             "${SET_ARGS[@]}" \
             --timeout 15m \
             --wait
@@ -510,7 +521,7 @@ helm_install() {
             warn "FORCE_CONFLICTS=true → server-side apply 충돌을 helm 이 takeover"
             helm upgrade --install "$RELEASE_NAME" "$CHART_DIR" \
                 --namespace "$NAMESPACE" \
-                --values "$VALUES_FILE" \
+                "${VALUES_ARGS[@]}" \
                 "${SET_ARGS[@]}" \
                 --force-conflicts \
                 "$ROLLBACK_FLAG" \
@@ -520,7 +531,7 @@ helm_install() {
         else
             helm upgrade --install "$RELEASE_NAME" "$CHART_DIR" \
                 --namespace "$NAMESPACE" \
-                --values "$VALUES_FILE" \
+                "${VALUES_ARGS[@]}" \
                 "${SET_ARGS[@]}" \
                 "$ROLLBACK_FLAG" \
                 --cleanup-on-fail \
@@ -543,7 +554,7 @@ patch_nextauth_url() {
     # chart 가 "http://" / "https://" 만 렌더 (host 자리 비어서 잘림) → 그 경우에만 진행.
     # 효과: 두 manager(helm SSA vs kubectl set env)가 같은 필드를 다투는 충돌을 영구 차단.
     local rendered
-    rendered=$(helm template "$RELEASE_NAME" "$CHART_DIR" --values "$VALUES_FILE" \
+    rendered=$(helm template "$RELEASE_NAME" "$CHART_DIR" "${VALUES_ARGS[@]}" \
         --show-only templates/admin-ui/deployment.yaml 2>/dev/null \
         | awk '/name: NEXTAUTH_URL/{f=1;next} f && /value:/{sub(/^[[:space:]]*value:[[:space:]]*/,"");gsub(/^"|"$/,"");print;exit}' \
         || true)
@@ -587,7 +598,7 @@ patch_nextauth_url() {
     # --set 은 이 호출에만 적용되고 릴리즈 values 에 누적되지 않는다.
     helm upgrade "$RELEASE_NAME" "$CHART_DIR" \
         --namespace "$NAMESPACE" \
-        --values "$VALUES_FILE" \
+        "${VALUES_ARGS[@]}" \
         "${SET_ARGS[@]}" \
         --set "adminUi.nextauthUrl=${nextauth_url}" \
         --set "migration.enabled=false" \
