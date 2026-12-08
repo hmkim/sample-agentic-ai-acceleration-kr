@@ -1015,6 +1015,34 @@ Claude Code (Bearer vk-xxx)
 | `ALLOWED_AWS_ACCOUNT_IDS` | VK 발급 허용 AWS 계정 ID 목록(12자리). **빈 값이면 게이트웨이가 배포된 계정 하나만 허용** (admin-api 의 IRSA 역할 ARN 에서 읽음). Helm: `aws.allowedAccountIds` | `[]` |
 | `ALLOWED_IAM_ROLES` | VK 발급 허용 IAM Role **이름** 목록. 채우면 그 Role 만 통과하고 IAM 사용자는 거부. **빈 값이면 허용 계정의 모든 principal 허용** | `[]` (주의) |
 
+### Git 웹훅 서명 시크릿 (`POST /webhooks/git`)
+
+GitHub 웹훅(push / pull_request)을 받아 생산성(ROI) 지표를 적재하는 라우트입니다. GitHub 은 Bearer 토큰을 보낼 수 없으므로, 요청 본문에 대한 HMAC-SHA256 서명(`X-Hub-Signature-256`)으로 발신자를 확인합니다.
+
+| 변수 | 설명 | 기본값 |
+|------|------|--------|
+| `GIT_WEBHOOK_SECRET` | 웹훅 서명 검증용 공유 시크릿. Helm: `adminApi.gitWebhook.enabled=true` 로 켜면 `adminApi.gitWebhook.secretName` / `secretKey`(기본 `llm-gateway-app` / `git_webhook_secret`)의 Secret 값이 주입됩니다. 값은 코드·values 에 두지 않습니다. | 없음(빈 값) |
+
+동작:
+
+- 시크릿이 없으면 **모든 요청을 503** 으로 거부합니다(서명 없이 받아 주지 않습니다).
+- `X-Hub-Signature-256` 이 없거나 값이 다르면 401 입니다. 본문이 서명 뒤에 바뀌어도 401 입니다.
+- 서명이 맞은 요청만 본문을 JSON 으로 파싱합니다(JSON 객체가 아니면 400).
+
+설정 순서:
+
+1. 시크릿을 만듭니다: `openssl rand -hex 32`.
+2. `llm-gateway-app` Secret(ExternalSecret 모드면 Secrets Manager 의 `.../app` 시크릿)에 `git_webhook_secret` 키로 저장합니다. ExternalSecret 모드에서는 이 키가 먼저 있어야 sync 가 실패하지 않습니다.
+3. values 에 `adminApi.gitWebhook.enabled: true` 를 설정하고 배포합니다. admin-api 파드가 새 env 로 다시 뜹니다.
+4. GitHub 저장소(또는 조직) **Settings → Webhooks → Add webhook** 에서 다음과 같이 설정합니다.
+   - Payload URL: `https://<admin-api 호스트>/webhooks/git`
+   - Content type: `application/json` (`application/x-www-form-urlencoded` 는 서명 대상 본문이 달라 검증에 실패합니다)
+   - Secret: 1단계에서 만든 값과 같은 값
+   - Events: `push`, `pull_request`
+5. 같은 화면의 **Recent Deliveries** 에서 응답 코드를 확인합니다. 200 이면 정상, 401 이면 시크릿 불일치, 503 이면 admin-api 에 시크릿이 주입되지 않은 것입니다.
+
+> GitHub 이 admin-api 에 도달할 수 있어야 합니다. 폐쇄망·내부 전용 Ingress 에서는 GitHub.com 이 직접 호출하지 못하므로, 사내 GitHub Enterprise 나 별도 중계를 거쳐야 합니다.
+
 ### Admin 주의사항
 
 - 계정을 먼저 대조합니다. Role 이름은 어느 AWS 계정에서나 지을 수 있으므로, 이름만 보면 다른 계정에서 같은 이름의 Role 을 만든 사람이 통과합니다. 다른 계정의 사용자도 받아야 하면 `ALLOWED_AWS_ACCOUNT_IDS`에 계정 ID 를 **전부**(배포 계정 포함) 적으세요.

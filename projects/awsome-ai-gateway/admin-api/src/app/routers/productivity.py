@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -10,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_admin_outside_development
+from app.core.config import get_settings
 from app.core.db import get_db_session
 from app.models.usage import GitEvent, GitEventType, ProductivityEvent, ProductivityEventType
 
@@ -123,6 +127,30 @@ async def record_productivity_event(
 
 
 # ── POST /webhooks/git ──
+#
+# GitHub 웹훅 수신. 호출자가 GitHub 이라 Bearer 토큰을 보낼 수 없으므로 JWT/서비스 토큰 대신
+# GitHub 의 네이티브 서명(`X-Hub-Signature-256: sha256=<hex>`)으로 발신자를 확인한다.
+# 서명은 **받은 그대로의 원문 바이트**에 대한 HMAC-SHA256 이다. JSON 을 파싱했다가 다시
+# 직렬화하면 바이트가 달라지므로, 본문을 한 번만 읽어서 서명 검증과 파싱에 같이 쓴다.
+#
+# - 시크릿(GIT_WEBHOOK_SECRET) 미설정 → 503. 서명 없이 받아 주는 쪽으로 열리지 않는다(fail closed).
+#   404 가 아니라 503 인 이유: 라우트는 존재하고 "설정이 안 된 상태" 라는 것을 운영자가
+#   GitHub 의 Recent Deliveries 에서 바로 알아봐야 하기 때문이다.
+# - 서명 헤더 없음/불일치 → 401(앱 공통 에러 형식). 시크릿·서명 값은 로그와 응답에 넣지 않는다.
+
+
+def _verify_git_webhook_signature(raw_body: bytes, signature_header: str | None) -> None:
+    secret = get_settings().GIT_WEBHOOK_SECRET.get_secret_value()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Git webhook is not configured")
+
+    prefix = "sha256="
+    if not signature_header or not signature_header.startswith(prefix):
+        raise HTTPException(status_code=401, detail="Missing or invalid webhook signature")
+
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature_header[len(prefix):]):
+        raise HTTPException(status_code=401, detail="Missing or invalid webhook signature")
 
 
 @router.post("/webhooks/git")
@@ -130,7 +158,16 @@ async def receive_git_webhook(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    raw = await request.json()
+    raw_body = await request.body()
+    _verify_git_webhook_signature(raw_body, request.headers.get("X-Hub-Signature-256"))
+
+    # 서명이 맞은 뒤에만 파싱한다. 서명된 본문이 JSON 객체가 아니면 400.
+    try:
+        raw = json.loads(raw_body)
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON")
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
     github_event = request.headers.get("X-GitHub-Event", "")
 
     events: list[GitEvent] = []

@@ -676,6 +676,15 @@ adminApi:
     # BEDROCK_INVOCATION_LOG_REGION: "us-east-2"
     # BEDROCK_INVOCATION_LOG_BODIES_ENABLED: "false"
 
+  # POST /webhooks/git 의 GitHub 서명(X-Hub-Signature-256) 검증 시크릿.
+  # false(기본)면 시크릿이 없어서 admin-api 가 이 라우트를 503 으로 거부한다(fail closed).
+  # true 로 켜려면 secretName 의 Secret 에 secretKey 키(값은 `openssl rand -hex 32`)를 먼저 만든다.
+  # ExternalSecret 모드에서는 Secrets Manager 의 .../app 시크릿에 같은 이름의 property 가 있어야 sync 된다.
+  gitWebhook:
+    enabled: false
+    secretName: "llm-gateway-app"
+    secretKey: "git_webhook_secret"
+
   # --------------------------------------------------------------------------
   # OIDC 인증 (Cognito / Keycloak / Okta / Azure AD / IC)
   # --------------------------------------------------------------------------

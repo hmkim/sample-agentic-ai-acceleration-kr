@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     # Always unwrap via .get_secret_value() at the single boundary (main.py lifespan).
     VIRTUAL_KEY_ENCRYPTION_KEY: SecretStr = SecretStr("")  # 64-char hex for AES-256-GCM DEK
 
+    # ── Git webhook (POST /webhooks/git) ──
+    # GitHub 웹훅의 HMAC-SHA256 서명(X-Hub-Signature-256) 검증용 공유 시크릿.
+    # 기본값은 빈 값 = "미설정" 이며, 미설정이면 라우트가 모든 요청을 503 으로 거부한다(fail closed).
+    # 값은 반드시 Secret 으로 주입한다(코드·values 에 기본값을 두지 않는다).
+    GIT_WEBHOOK_SECRET: SecretStr = SecretStr("")
+
     # ── JWT Verification ──
     JWT_ALGORITHM: str = "RS256"
     JWT_ISSUER: str = ""

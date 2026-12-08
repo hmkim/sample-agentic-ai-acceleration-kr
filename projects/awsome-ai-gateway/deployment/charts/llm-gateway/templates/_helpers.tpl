@@ -274,6 +274,21 @@ external-secrets.io/v1beta1
 {{- end -}}
 
 {{/* ------------------------------------------------------------------------
+  Git webhook 서명 시크릿 (admin-api 전용).
+  adminApi.gitWebhook.enabled=true 일 때만 GIT_WEBHOOK_SECRET 을 Secret 에서 주입한다.
+  꺼져 있으면 env 를 렌더하지 않고, admin-api 는 POST /webhooks/git 을 503 으로 거부한다.
+-------------------------------------------------------------------------- */}}
+{{- define "llm-gateway.gitWebhookEnv" -}}
+{{- if .Values.adminApi.gitWebhook.enabled -}}
+- name: GIT_WEBHOOK_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.adminApi.gitWebhook.secretName | quote }}
+      key: {{ .Values.adminApi.gitWebhook.secretKey | quote }}
+{{- end -}}
+{{- end -}}
+
+{{/* ------------------------------------------------------------------------
   OIDC env (admin-api 전용) — Cognito / Keycloak / Okta / Azure AD 호환.
   adminApi.oidc.enabled=true 일 때만 주입.
 -------------------------------------------------------------------------- */}}
