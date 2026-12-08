@@ -48,7 +48,7 @@ module "eks" {
   addon_versions      = var.eks_addon_versions
   vpc_id              = module.vpc.vpc_id
   private_subnet_ids  = module.vpc.private_subnet_ids
-  public_access_cidrs = ["0.0.0.0/0"] # dev는 공개 접근 허용
+  public_access_cidrs = var.eks_public_access_cidrs
 
   application_namespace = var.application_namespace
   access_entries        = var.eks_access_entries

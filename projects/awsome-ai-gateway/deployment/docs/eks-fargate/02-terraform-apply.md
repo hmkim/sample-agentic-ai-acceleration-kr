@@ -70,6 +70,7 @@ vim terraform.tfvars  # 또는 kiro terraform.tfvars or code terraform.tfvars
 | **그 외** | | |
 | `bedrock_allowed_model_arns` | 실제 승인받은 Bedrock 모델 ARN | (tfvars.example의 Claude 목록 그대로 사용 가능) |
 | `eks_access_entries.*.principal_arn` | 관리자 IAM 역할 ARN | `"arn:aws:iam::123456789012:role/Admin"` |
+| `eks_public_access_cidrs` | EKS API 퍼블릭 엔드포인트에 닿을 수 있는 출발지 CIDR(필수). terraform·helm·kubectl 을 실행하는 자리의 공인 IP 를 `/32` 로 넣는다. `[]` 면 private-only(VPC 안에서만 접근). `0.0.0.0/0` 은 거부된다 | `["203.0.113.10/32"]` |
 | **Cognito (OIDC IDP)** | | |
 | `cognito_groups` | OIDC 자동 팀 매핑 그룹 목록. `Claude_<team>` 패턴이 매칭 대상. `ClaudeAdmin` 은 admin role 부트스트랩. | (tfvars.example default 사용 또는 운영 팀 구성에 맞게 추가) |
 | `cognito_domain_suffix` (옵션) | Hosted UI 도메인 suffix. 최종: `{project}-{env}-{suffix}.auth.{region}.amazoncognito.com` (전 세계 unique) | `"auth"` (default) |

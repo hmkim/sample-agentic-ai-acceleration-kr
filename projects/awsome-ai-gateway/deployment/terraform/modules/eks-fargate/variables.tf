@@ -31,9 +31,9 @@ variable "private_subnet_ids" {
 }
 
 variable "public_access_cidrs" {
-  description = "dev에서 kubectl 접근 허용 CIDR"
+  # 기본값 없음: 호출하는 루트가 반드시 정한다. [] 면 퍼블릭 엔드포인트가 꺼진다(main.tf).
+  description = "EKS API 퍼블릭 엔드포인트 허용 CIDR 목록 ([] = private-only)"
   type        = list(string)
-  default     = ["0.0.0.0/0"]
 }
 
 variable "application_namespace" {

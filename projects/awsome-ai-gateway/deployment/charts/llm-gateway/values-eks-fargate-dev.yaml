@@ -98,7 +98,10 @@ externalSecrets:
 # Ingress (ALB) — 방식 A(도메인 없음) / 방식 B(도메인 있음) 택 1
 # ----------------------------------------------------------------------------
 # ■ 방식 A — 도메인 없음 (dev 테스트용, 현재 활성):
-#     - HTTP 전용, ALB DNS(k8s-xxx.elb.amazonaws.com) 로 직접 접근
+#     - HTTP 전용, **internal** ALB. VPC 안에서만 닿는다(인터넷에 노출되지 않음).
+#       배포 자리에서는 `kubectl port-forward` 로 접근한다 (docs/eks-fargate/04-helm-install.md 5절).
+#       이 환경은 DEV_LOGIN_ENABLED=true 라 관리 콘솔에 자격 증명 없이 들어갈 수 있으므로
+#       internet-facing 으로 바꾸지 않는다. 외부에서 써야 하면 방식 B(HTTPS + SSO)로 간다.
 #     - TLS/ACM 인증서 불필요, Route53 불필요
 #     - smoke-test / 내부 검증용으로만 사용. 사용자에게 공개 금지(평문 HTTP)
 #
@@ -112,12 +115,12 @@ externalSecrets:
 #         5) helm install/upgrade 후 Route53 에 ALB DNS → custom host CNAME 추가
 # ============================================================================
 
-# === 방식 A (활성): 도메인 없음, HTTP 전용 ===
+# === 방식 A (활성): 도메인 없음, HTTP 전용, VPC 내부 ===
 ingress:
   enabled: true
   className: "alb"
   annotations:
-    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/scheme: internal
     alb.ingress.kubernetes.io/target-type: ip  # Fargate 필수
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
     alb.ingress.kubernetes.io/healthcheck-path: /health

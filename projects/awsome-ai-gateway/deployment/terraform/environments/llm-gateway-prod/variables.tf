@@ -358,6 +358,27 @@ variable "bedrock_allowed_model_arns" {
   ]
 }
 
+variable "eks_public_access_cidrs" {
+  # EKS API 서버 퍼블릭 엔드포인트에 닿을 수 있는 출발지 CIDR. 기본값이 없다(=필수):
+  # 누가 클러스터 API 에 네트워크로 닿는지는 배포자가 정해야 하는 값이라, 코드가
+  # 대신 고르지 않는다. terraform/helm/kubectl 을 실행하는 자리의 공인 IP 를 /32 로 넣는다.
+  #   eks_public_access_cidrs = ["203.0.113.10/32"]
+  # 빈 리스트([])면 퍼블릭 엔드포인트가 꺼지고 private-only 가 된다 — 이때는 VPC 안
+  # (bastion, VPN, CI runner)에서만 kubectl/helm/terraform 이 클러스터에 닿는다.
+  # "0.0.0.0/0" 은 거부한다. IAM 인증이 있어도 API 서버를 인터넷 전체에 노출할 이유가 없다.
+  description = "EKS API 퍼블릭 엔드포인트 허용 CIDR 목록 ([] = private-only)"
+  type        = list(string)
+
+  validation {
+    condition     = alltrue([for c in var.eks_public_access_cidrs : can(cidrhost(c, 0))])
+    error_message = "eks_public_access_cidrs 의 각 항목은 유효한 IPv4 CIDR 이어야 합니다 (예: 203.0.113.10/32)."
+  }
+  validation {
+    condition     = !contains(var.eks_public_access_cidrs, "0.0.0.0/0")
+    error_message = "eks_public_access_cidrs 에 0.0.0.0/0 은 넣을 수 없습니다. 배포 자리의 공인 IP 를 /32 로 지정하세요."
+  }
+}
+
 variable "eks_access_entries" {
   type    = any
   default = {}
