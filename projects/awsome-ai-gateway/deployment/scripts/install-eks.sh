@@ -9,7 +9,9 @@
 #
 # 사용법:
 #   ./install-eks.sh <env>
-#     env: dev | prod
+#     env: dev | prod | closed
+#     closed = 폐쇄망 환경(terraform/environments/llm-gateway-closed, 외부 OIDC IdP, 관측 스택 미설치).
+#              가이드: docs/closed-network/
 #
 # 전제:
 #   - terraform/environments/llm-gateway-<env> 에 terraform apply 가 성공적으로 완료됨
@@ -35,9 +37,18 @@ export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 
 # ---- 인자 ----
 ENV="${1:-}"
-if [ -z "$ENV" ] || { [ "$ENV" != "dev" ] && [ "$ENV" != "prod" ]; }; then
-    echo "Usage: $0 <dev|prod>"
+if [ -z "$ENV" ] || { [ "$ENV" != "dev" ] && [ "$ENV" != "prod" ] && [ "$ENV" != "closed" ]; }; then
+    echo "Usage: $0 <dev|prod|closed>"
     exit 1
+fi
+
+# 관측 스택(kube-prometheus-stack / prometheus-adapter / otel-collector)은 인터넷 레지스트리 이미지를
+# 여러 개 당긴다. 폐쇄망(closed)은 기본으로 건너뛴다(차트 values 가 HPA 를 끄고 replica 를 고정한다).
+# 사본을 사내 레지스트리에 마련했다면 SKIP_OBSERVABILITY=false 로 켠다.
+if [ "$ENV" = "closed" ]; then
+    SKIP_OBSERVABILITY="${SKIP_OBSERVABILITY:-true}"
+else
+    SKIP_OBSERVABILITY="${SKIP_OBSERVABILITY:-false}"
 fi
 
 # ---- 경로 설정 ----
@@ -649,7 +660,11 @@ main() {
     read_tf_outputs
     setup_kubeconfig
     ensure_namespace
-    ensure_observability
+    if [ "$SKIP_OBSERVABILITY" = "true" ]; then
+        warn "SKIP_OBSERVABILITY=true → 관측 스택 설치를 건너뜀"
+    else
+        ensure_observability
+    fi
     ensure_cluster_secret_store
     check_secrets_manager
     preinstall_cleanup_es_artifacts
