@@ -25,6 +25,8 @@ module "vpc" {
   enable_nat_gateway     = true
   single_nat_gateway     = var.environment != "prod"
   one_nat_gateway_per_az = var.environment == "prod"
+  # 폐쇄망: Network Firewall 모듈이 private RT 의 기본 경로를 소유하면 false
+  create_private_nat_gateway_route = var.create_private_nat_gateway_route
 
   enable_dns_hostnames = true
   enable_dns_support   = true
@@ -79,8 +81,8 @@ resource "aws_security_group" "vpce_bedrock" {
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
-    cidr_blocks = var.private_subnet_cidrs
-    description = "HTTPS from Fargate pods"
+    cidr_blocks = concat(var.private_subnet_cidrs, var.endpoint_ingress_cidrs)
+    description = "HTTPS from Fargate pods (+ mgmt/JumpBox when set)"
   }
 
   egress {
@@ -136,4 +138,132 @@ resource "aws_vpc_endpoint" "sts" {
   tags = merge(var.tags, {
     Name = "${var.project}-${var.environment}-vpce-sts"
   })
+}
+
+
+# ==============================================================================
+# 폐쇄망 확장 — 추가 Interface Endpoint / S3 Gateway Endpoint / 전용 서브넷
+# ------------------------------------------------------------------------------
+# 모두 var 가 비어 있으면 리소스 0개 → dev/prod 기존 환경 plan 에 영향 없음.
+# ==============================================================================
+
+# 추가 Interface Endpoint (ecr.api, ecr.dkr, logs, secretsmanager, kms, elasticloadbalancing,
+# ec2, ssm, ssmmessages, ec2messages, eks ...). Bedrock 용 SG 를 공유(443 from private/mgmt).
+resource "aws_vpc_endpoint" "extra" {
+  for_each = toset(var.interface_endpoints)
+
+  vpc_id              = module.vpc.vpc_id
+  service_name        = "com.amazonaws.${var.aws_region}.${each.value}"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = module.vpc.private_subnets
+  security_group_ids  = [aws_security_group.vpce_bedrock.id]
+  private_dns_enabled = true
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-vpce-${replace(each.value, ".", "-")}"
+  })
+}
+
+# S3 Gateway Endpoint — ECR 이미지 레이어(S3 백엔드)·로그 적재가 NAT 를 우회.
+# private RT(mgmt/cvpn 서브넷도 공유) + database RT 에 연결. 무료.
+resource "aws_vpc_endpoint" "s3" {
+  count = var.enable_s3_gateway_endpoint ? 1 : 0
+
+  vpc_id            = module.vpc.vpc_id
+  service_name      = "com.amazonaws.${var.aws_region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids = concat(
+    module.vpc.private_route_table_ids,
+    module.vpc.database_route_table_ids,
+    aws_route_table.firewall[*].id,
+  )
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-vpce-s3"
+  })
+}
+
+# ── 관리(JumpBox) 서브넷: private RT 공유 → 이그레스 정책(NAT/NFW)이 Pod 와 동일 ──
+resource "aws_subnet" "mgmt" {
+  count = length(var.mgmt_subnet_cidrs)
+
+  vpc_id                  = module.vpc.vpc_id
+  cidr_block              = var.mgmt_subnet_cidrs[count.index]
+  availability_zone       = var.azs[count.index]
+  map_public_ip_on_launch = false
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-mgmt-${var.azs[count.index]}"
+    Tier = "mgmt"
+  })
+}
+
+resource "aws_route_table_association" "mgmt" {
+  count = length(var.mgmt_subnet_cidrs)
+
+  subnet_id      = aws_subnet.mgmt[count.index].id
+  route_table_id = element(module.vpc.private_route_table_ids, count.index)
+}
+
+# ── Client VPN ENI 서브넷: private RT 공유(split-tunnel 이므로 VPC 내부 경로만 필요) ──
+resource "aws_subnet" "client_vpn" {
+  count = length(var.client_vpn_subnet_cidrs)
+
+  vpc_id                  = module.vpc.vpc_id
+  cidr_block              = var.client_vpn_subnet_cidrs[count.index]
+  availability_zone       = var.azs[count.index]
+  map_public_ip_on_launch = false
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-cvpn-${var.azs[count.index]}"
+    Tier = "client-vpn"
+  })
+}
+
+resource "aws_route_table_association" "client_vpn" {
+  count = length(var.client_vpn_subnet_cidrs)
+
+  subnet_id      = aws_subnet.client_vpn[count.index].id
+  route_table_id = element(module.vpc.private_route_table_ids, count.index)
+}
+
+# ── Network Firewall endpoint 서브넷: 전용 RT, 0.0.0.0/0 → NAT(같은 AZ 또는 단일 NAT) ──
+# NFW endpoint 자체와 private/public RT 재배선은 modules/network-firewall 이 담당(단계 분리).
+resource "aws_subnet" "firewall" {
+  count = length(var.firewall_subnet_cidrs)
+
+  vpc_id                  = module.vpc.vpc_id
+  cidr_block              = var.firewall_subnet_cidrs[count.index]
+  availability_zone       = var.azs[count.index]
+  map_public_ip_on_launch = false
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-nfw-${var.azs[count.index]}"
+    Tier = "firewall"
+  })
+}
+
+resource "aws_route_table" "firewall" {
+  count = length(var.firewall_subnet_cidrs)
+
+  vpc_id = module.vpc.vpc_id
+
+  tags = merge(var.tags, {
+    Name = "${var.project}-${var.environment}-nfw-rt-${var.azs[count.index]}"
+  })
+}
+
+resource "aws_route" "firewall_nat" {
+  count = length(var.firewall_subnet_cidrs)
+
+  route_table_id         = aws_route_table.firewall[count.index].id
+  destination_cidr_block = "0.0.0.0/0"
+  nat_gateway_id         = element(module.vpc.natgw_ids, count.index)
+}
+
+resource "aws_route_table_association" "firewall" {
+  count = length(var.firewall_subnet_cidrs)
+
+  subnet_id      = aws_subnet.firewall[count.index].id
+  route_table_id = aws_route_table.firewall[count.index].id
 }

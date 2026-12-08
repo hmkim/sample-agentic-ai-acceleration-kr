@@ -58,6 +58,9 @@ module "aurora" {
   engine_mode    = "provisioned" # Serverless v2도 engine_mode=provisioned
   database_name  = var.database_name
 
+  # 관리형 우선 A8: RDS Data API(HTTP 엔드포인트). ModifyDBCluster 1회, 무중단. 기본 false.
+  enable_http_endpoint = var.enable_http_endpoint
+
   # Serverless v2 capacity (dev용 — prod는 빈 맵으로 전달).
   # 하위 module `terraform-aws-modules/rds-aurora` 가 `length()` 로 이 값을 검사하는데
   # null 이면 "argument must not be null" 에러. 빈 map 을 넘기면 serverless 모드 비활성.

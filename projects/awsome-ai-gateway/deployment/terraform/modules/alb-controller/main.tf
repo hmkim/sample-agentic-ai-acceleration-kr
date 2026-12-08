@@ -85,6 +85,30 @@ resource "helm_release" "alb_controller" {
   # Fargate Profile에 매칭되도록 namespace selector
   # (eks-fargate 모듈의 kube-system fargate profile이 이를 수용)
 
+  # 폐쇄망: 사내 레지스트리(ECR 미러) 이미지 사용
+  dynamic "set" {
+    for_each = var.image_repository != "" ? { repository = var.image_repository } : {}
+    content {
+      name  = "image.repository"
+      value = set.value
+    }
+  }
+  dynamic "set" {
+    for_each = var.image_tag != "" ? { tag = var.image_tag } : {}
+    content {
+      name  = "image.tag"
+      value = set.value
+    }
+  }
+  # 폐쇄망: Shield/WAF API 호출 차단 (엔드포인트 없음)
+  dynamic "set" {
+    for_each = var.disable_waf_shield ? toset(["enableShield", "enableWaf", "enableWafv2"]) : toset([])
+    content {
+      name  = set.value
+      value = "false"
+    }
+  }
+
   atomic          = true
   cleanup_on_fail = true
   # Fargate 첫 Pod 프로비저닝(micro-VM + 이미지 pull)이 느려 10분 초과 사례 발생.

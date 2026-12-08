@@ -29,15 +29,71 @@ locals {
 # 1. Gateway Proxy — Bedrock 호출 권한
 # ------------------------------------------------------------------------------
 data "aws_iam_policy_document" "bedrock" {
+  # 관리형 우선 A5/A6: 가드레일 강제. required_guardrail_arn 이 비어 있으면 기존과 같은 Allow(조건 없음) 다.
+  # 켜면(= <guardrail ARN>:<version>) Invoke* 는 그 가드레일 버전을 guardrailIdentifier 로 보낸 호출만 허용되고,
+  # 문서 패턴대로 명시 Deny 쌍이 더해진다(다른 정책이 Allow 를 줘도 막는다). CountTokens 는 조건키가 없는
+  # 호출이라 별도 statement 로 분리한다(같은 statement 에 두면 조건 때문에 전부 거부된다).
   statement {
     sid    = "BedrockInvoke"
     effect = "Allow"
-    actions = [
+    # A6 OFF: 기존 그대로(CountTokens 포함, 조건 없음) → 정책 문서 바이트 동일. A6 ON: CountTokens 를 아래 statement 로 분리.
+    actions = var.required_guardrail_arn == "" ? [
       "bedrock:InvokeModel",
       "bedrock:InvokeModelWithResponseStream",
       "bedrock:CountTokens",
+      ] : [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
     ]
     resources = var.bedrock_allowed_model_arns
+
+    dynamic "condition" {
+      for_each = var.required_guardrail_arn != "" ? [1] : []
+      content {
+        test     = "StringEquals"
+        variable = "bedrock:GuardrailIdentifier"
+        values   = [var.required_guardrail_arn]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.required_guardrail_arn != "" ? [1] : []
+    content {
+      sid       = "BedrockCountTokens"
+      effect    = "Allow"
+      actions   = ["bedrock:CountTokens"]
+      resources = var.bedrock_allowed_model_arns
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.required_guardrail_arn != "" ? [1] : []
+    content {
+      sid    = "DenyInvokeWithoutGuardrail"
+      effect = "Deny"
+      actions = [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream",
+      ]
+      resources = var.bedrock_allowed_model_arns
+      condition {
+        test     = "StringNotEquals"
+        variable = "bedrock:GuardrailIdentifier"
+        values   = [var.required_guardrail_arn]
+      }
+    }
+  }
+
+  # A5: 가드레일을 호출에 붙이는 순간 bedrock:ApplyGuardrail 이 필요하다(가드레일 ARN 한정).
+  dynamic "statement" {
+    for_each = var.guardrail_arn != "" ? [1] : []
+    content {
+      sid       = "ApplyGuardrail"
+      effect    = "Allow"
+      actions   = ["bedrock:ApplyGuardrail"]
+      resources = [var.guardrail_arn]
+    }
   }
 
   statement {

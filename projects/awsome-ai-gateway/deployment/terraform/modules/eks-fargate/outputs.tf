@@ -42,3 +42,10 @@ output "kms_key_arn" {
 output "fargate_profile_arns" {
   value = [for k, v in module.eks.fargate_profiles : v.fargate_profile_arn]
 }
+
+# 관리형 우선 A1(fargate-log-router): 프로파일별 pod execution role 이름 — 로그 그룹 쓰기 정책을 붙일 대상.
+# 키 = fargate_profiles 키(kube-system / application / platform / extra).
+output "fargate_pod_execution_role_names" {
+  description = "Fargate 프로파일 키 → pod execution IAM role 이름"
+  value       = { for k, v in module.eks.fargate_profiles : k => v.iam_role_name }
+}

@@ -66,6 +66,8 @@ locals {
 
   # 큰 본문(>100 KB, 바이너리)이 떨어지는 prefix. lifecycle 필터와 같은 값이어야 한다.
   large_data_prefix = "large-data"
+  # s3_delivery_enabled 일 때 전량 사본이 떨어지는 prefix(객체 경로 = invocations/AWSLogs/<acct>/BedrockModelInvocationLogs/<region>/yyyy/MM/dd/HH/).
+  s3_delivery_prefix = "invocations"
 
   tags = merge(var.tags, {
     Project     = var.project
@@ -85,6 +87,8 @@ resource "aws_cloudwatch_log_group" "invocations" {
   # 프롬프트 원문이 들어가므로 보존 기간을 반드시 건다. 0 = 무기한(AWS 기본)인데,
   # 그건 명시적으로 0 을 넣은 경우에만 되게 한다.
   retention_in_days = var.log_retention_days
+  log_group_class   = var.log_group_class
+  kms_key_id        = var.log_group_kms_key_arn != "" ? var.log_group_kms_key_arn : null
   tags              = local.tags
 
   lifecycle {
@@ -98,6 +102,11 @@ resource "aws_cloudwatch_log_group" "invocations" {
         "provider 리전(%s)과 var.log_region(%s)이 다릅니다. providers = { aws = aws.<%s 별칭> } 을 넘기세요.",
         data.aws_region.logs.name, var.log_region, var.log_region
       )
+    }
+    # 서울 거부(기존 variable validation 을 여기로 이동). allow_seoul = true 는 호출자의 명시적 의도다.
+    precondition {
+      condition     = var.log_region != "ap-northeast-2" || var.allow_seoul
+      error_message = "ap-northeast-2 는 이 계정의 모든 앱 Claude 호출이 도는 리전이라 기본적으로 본문 수집 대상이 될 수 없습니다. 다른 서울 Bedrock 워크로드가 없음을 확인했다면 allow_seoul = true 로 의도를 남기세요."
     }
   }
 }
@@ -188,6 +197,23 @@ resource "aws_s3_bucket_lifecycle_configuration" "large_bodies" {
 
     # 버전관리가 켜져 있으므로 expiration 만으로는 delete marker 만 생기고 실제 본문은
     # noncurrent 버전으로 영구 잔존한다 — 그러면 보존기간 약속이 겉치레가 된다.
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  rule {
+    id     = "expire-invocation-log-copies"
+    status = "Enabled"
+
+    filter {
+      prefix = "${local.s3_delivery_prefix}/"
+    }
+
+    expiration {
+      days = var.large_body_retention_days
+    }
+
     noncurrent_version_expiration {
       noncurrent_days = 1
     }
@@ -376,8 +402,16 @@ resource "aws_bedrock_model_invocation_logging_configuration" "this" {
         key_prefix  = local.large_data_prefix
       }
     }
-    # s3_config(전량을 S3 로 이중 배달)는 일부러 두지 않는다. 우리 감사 경로는 Logs
+    # s3_config(전량을 S3 로 이중 배달)는 기본적으로 두지 않는다. 우리 감사 경로는 Logs
     # Insights 하나이고, 켜면 같은 프롬프트 본문 사본이 하나 더 생겨 보존/접근통제를
-    # 두 곳에서 관리해야 한다.
+    # 두 곳에서 관리해야 한다. 관리형 우선 A13(Athena 단일 조인)이 s3_delivery_enabled 로 명시적으로 켠다 —
+    # 같은 sidecar 버킷(같은 KMS·lifecycle)의 `invocations/` 접두어, 읽기는 감사 조회 역할만.
+    dynamic "s3_config" {
+      for_each = var.s3_delivery_enabled ? [1] : []
+      content {
+        bucket_name = aws_s3_bucket.large_bodies[0].id
+        key_prefix  = local.s3_delivery_prefix
+      }
+    }
   }
 }

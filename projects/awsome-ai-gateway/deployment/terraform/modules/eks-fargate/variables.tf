@@ -83,3 +83,12 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "extra_fargate_namespaces" {
+  description = <<-EOT
+    기본 프로파일(kube-system / application / platform) 외에 Fargate 로 띄울 네임스페이스.
+    예: ["idp"] — 테스트용 IdP(Keycloak) 같은 부가 워크로드. 비어 있으면 프로파일을 만들지 않는다.
+  EOT
+  type        = list(string)
+  default     = []
+}

@@ -54,3 +54,25 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "image_repository" {
+  description = "컨트롤러 이미지 리포지토리 override(사내/ECR 미러). 빈 문자열이면 차트 기본(public.ecr.aws/eks/aws-load-balancer-controller)."
+  type        = string
+  default     = ""
+}
+
+variable "image_tag" {
+  description = "컨트롤러 이미지 태그 override. 빈 문자열이면 차트 기본(appVersion)."
+  type        = string
+  default     = ""
+}
+
+variable "disable_waf_shield" {
+  description = <<-EOT
+    true 면 enableShield / enableWaf / enableWafv2 를 false 로 내려 컨트롤러가 Shield·WAF API 를
+    호출하지 않게 한다. 이그레스가 도메인 허용목록으로 통제되는 폐쇄망에서 해당 엔드포인트가
+    없어 reconcile 오류가 쌓이는 것을 막는다(WAF 는 CloudFront 쪽에서 붙이므로 ALB 측 통합 불필요).
+  EOT
+  type        = bool
+  default     = false
+}

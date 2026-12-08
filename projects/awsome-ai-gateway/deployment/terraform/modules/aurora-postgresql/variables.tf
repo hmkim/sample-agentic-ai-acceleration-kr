@@ -110,3 +110,10 @@ variable "proxy_require_tls" {
   type        = bool
   default     = true
 }
+
+# 관리형 우선 A8 — RDS Data API. true 면 클러스터에 HTTP 엔드포인트를 켠다(Aurora PostgreSQL provisioned/Serverless v2 지원).
+# 호출 권한은 IAM(rds-data:ExecuteStatement) + Secrets Manager 시크릿으로 분리된다 — 루트 data-api.tf 의 audit-reader 역할.
+variable "enable_http_endpoint" {
+  type    = bool
+  default = false
+}
