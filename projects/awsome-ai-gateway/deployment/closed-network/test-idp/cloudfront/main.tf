@@ -86,6 +86,17 @@ variable "log_bucket" {
   type        = string
   default     = ""
 }
+variable "ungated_realms" {
+  description = "OIDC 기계 경로(certs, token, userinfo, logout, .well-known)를 접근 게이트 없이 여는 realm 이름. 애플리케이션이 쓰는 realm 만 넣는다(master 는 넣지 않는다)."
+  type        = list(string)
+  default     = ["demo"]
+
+  validation {
+    condition     = !contains(var.ungated_realms, "master") && alltrue([for r in var.ungated_realms : can(regex("^[A-Za-z0-9_-]+$", r))])
+    error_message = "ungated_realms 에는 master 를 넣을 수 없고, realm 이름은 영숫자·-·_ 만 쓸 수 있습니다."
+  }
+}
+
 variable "tags" {
   type    = map(string)
   default = { Project = "llm-gateway-closed", ManagedBy = "terraform", Component = "cloudfront-idp" }
@@ -99,13 +110,17 @@ locals {
   response_headers_security = "67f7725c-6f97-4210-82d7-5512b31e9d03" # SecurityHeadersPolicy
   all_methods               = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
   # 기계 경로(쿠키 없는 OIDC 호출) — 게이트 없음
-  ungated_patterns = [
-    "/realms/*/protocol/openid-connect/certs",
-    "/realms/*/protocol/openid-connect/token*",
-    "/realms/*/protocol/openid-connect/userinfo",
-    "/realms/*/protocol/openid-connect/logout",
-    "/realms/*/.well-known/*",
-  ]
+  # realm 을 와일드카드로 두지 않는다. "/realms/*/..." 면 Keycloak 관리용 master realm 의 token
+  # 엔드포인트까지 게이트 밖으로 나와, 관리자 계정에 대한 비밀번호 대입 시도가 인터넷에서 가능해진다.
+  ungated_patterns = flatten([
+    for r in var.ungated_realms : [
+      "/realms/${r}/protocol/openid-connect/certs",
+      "/realms/${r}/protocol/openid-connect/token*",
+      "/realms/${r}/protocol/openid-connect/userinfo",
+      "/realms/${r}/protocol/openid-connect/logout",
+      "/realms/${r}/.well-known/*",
+    ]
+  ])
 }
 
 # ── 1) ALB 보안그룹: CloudFront origin-facing prefix list + VPC 내부(VPN/JumpBox/Pod) 443 ──
