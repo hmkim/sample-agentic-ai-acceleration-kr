@@ -282,7 +282,18 @@ curl -i "http://$ALB_DNS/health"
 
 📝 **values 파일 기본값이 이미 방식 A** 이므로 수정 불필요.
 
-ALB DNS 주소로 직접 접근:
+방식 A 의 ALB 는 **internal** 입니다. dev 는 관리 콘솔에 자격 증명 없이 들어가는 dev 로그인이 켜져 있어(`DEV_LOGIN_ENABLED=true`) 인터넷에 노출하지 않습니다. 배포 자리(노트북 등)에서는 port-forward 로 접근합니다:
+
+```bash
+kubectl -n llm-gateway port-forward --address 127.0.0.1 svc/llm-gateway-gateway-proxy 8000:8000 &
+kubectl -n llm-gateway port-forward --address 127.0.0.1 svc/llm-gateway-admin-api    8080:8080 &
+kubectl -n llm-gateway port-forward --address 127.0.0.1 svc/llm-gateway-admin-ui     3000:3000 &
+
+curl -i http://127.0.0.1:8000/health      # Gateway
+# Admin UI: 브라우저에서 http://127.0.0.1:3000
+```
+
+VPC 안(bastion, VPN 으로 연결된 PC)에서는 ALB DNS 주소로 직접 접근할 수 있습니다:
 
 ```bash
 GATEWAY_ALB=$(kubectl get ingress llm-gateway-gateway -n llm-gateway \
@@ -297,13 +308,13 @@ echo "Admin UI : http://$ADMIN_UI_ALB"
 echo "Admin API: http://$ADMIN_API_ALB"
 ```
 
-✅ HTTP 확인:
+✅ HTTP 확인 (VPC 안에서):
 ```bash
 curl -i "http://$GATEWAY_ALB/health"
 ```
 
 ⚠️ **방식 A 제약**:
-- HTTP 평문 전송 — 사용자에게 공개 금지, 내부 검증 전용
+- HTTP 평문 전송 + dev 로그인 — 내부 검증 전용. `scheme` 을 `internet-facing` 으로 바꾸지 말 것
 - 매 apply 마다 ALB DNS가 바뀔 수 있음 (기본적으론 유지되지만 재생성 시 변경)
 - Admin UI 로그인은 dev 로그인만 가능 (개발 환경 전용). SSO 는 IdP 가 `https://` 콜백만 등록받으므로 방식 B 가 필요 → [07-cognito-onboarding.md 7절](./07-cognito-onboarding.md#7-admin-콘솔-sso-브라우저-로그인)
 

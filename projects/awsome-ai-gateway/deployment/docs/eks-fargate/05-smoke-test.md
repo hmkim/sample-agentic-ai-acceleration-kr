@@ -62,7 +62,17 @@ kubectl -n llm-gateway get hpa
 
 #### 2.1.1 URL 변수 설정
 
-**방식 A (도메인 없음)** — ALB DNS 로 직접:
+**방식 A (도메인 없음)** — ALB 가 internal 이므로 배포 자리에서는 port-forward 를 씁니다:
+```bash
+kubectl -n llm-gateway port-forward --address 127.0.0.1 svc/llm-gateway-gateway-proxy 8000:8000 &
+kubectl -n llm-gateway port-forward --address 127.0.0.1 svc/llm-gateway-admin-api    8080:8080 &
+kubectl -n llm-gateway port-forward --address 127.0.0.1 svc/llm-gateway-admin-ui     3000:3000 &
+GATEWAY_URL="http://127.0.0.1:8000"
+ADMIN_API_URL="http://127.0.0.1:8080"
+ADMIN_UI_URL="http://127.0.0.1:3000"
+```
+
+VPC 안(bastion, VPN 으로 연결된 PC)에서는 ALB DNS 로 직접:
 ```bash
 GATEWAY_URL="http://$(kubectl get ingress llm-gateway-gateway -n llm-gateway \
   -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
