@@ -91,6 +91,9 @@ GRANT INSERT ON budget.budget_usages TO proxy_user;
 GRANT USAGE ON SCHEMA usage TO proxy_user;
 GRANT INSERT ON usage.usage_logs TO proxy_user;
 GRANT SELECT ON usage.usage_logs TO proxy_user;
+-- usage.request_files (0046): 파일 이름 기록
+GRANT INSERT, SELECT ON usage.request_files TO proxy_user;
+GRANT USAGE, SELECT ON SEQUENCE usage.request_files_id_seq TO proxy_user;
 
 -- ============================================================
 -- admin_api_user privileges
