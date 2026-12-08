@@ -625,6 +625,22 @@ Admin UI → Monitoring 페이지
 - `SLOW_REQUEST`: 5초 초과 응답
 - 각 이벤트: 시각, user_id, model, 상세
 
+### 8.2.1 요청별 파일 이름 조회
+
+요청이 어떤 파일을 다뤘는지 (문서 첨부, 파일 읽기/쓰기 도구 호출) 이름과 크기·해시를 볼 수 있습니다.
+기본은 꺼져 있으며(`FILE_EVENT_LOGGING_ENABLED`), 켜는 방법, 기록 범위, 이름에 사용자 경로가 들어갈 수 있다는 점,
+보존기간과 원본을 찾는 방법은 [docs/file-event-logging.md](../docs/file-event-logging.md) 를 참고하세요.
+
+```bash
+# 최근 24시간, 이름에 "report" 가 들어간 파일 이벤트 (ADMIN 토큰 필요)
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$ADMIN_API/admin/monitoring/files?name=report&limit=50"
+
+# 요청 한 건의 파일 이벤트
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$ADMIN_API/admin/monitoring/requests/<request_id>/files"
+```
+
 ### 8.3 알림
 
 Notification Worker가 자동 발송:
@@ -890,6 +906,8 @@ Request body:
 | GET | `/admin/monitoring/models` | 모델 헬스 |
 | GET | `/admin/monitoring/events` | 이벤트 로그 |
 | GET | `/admin/monitoring/users` | 상위 사용자 |
+| GET | `/admin/monitoring/files` | 요청별 파일 이름 목록 (기본 OFF 기능, 필터·커서 페이지네이션) |
+| GET | `/admin/monitoring/requests/{request_id}/files` | 요청 한 건의 파일 이벤트 |
 
 ---
 

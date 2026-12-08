@@ -547,6 +547,22 @@ gatewayProxy:
     # 초과 레코드는 버려진다(요청은 영향 없음). 위 스트림과 같은 버킷이어야 조회 경로가
     # 하나로 유지된다.
     BODY_LOG_S3_BUCKET: ""
+    # ── 요청별 파일 이름 기록 (기본 OFF) ──
+    #
+    # 켜면 /v1/messages 요청이 다룬 파일의 **이름/종류/미디어 타입/크기/sha256/도구 이름**을
+    # usage.request_files 에 남긴다(파일 내용은 저장하지 않는다). 관리자는
+    # GET /admin/monitoring/files 로 조회한다. 설명·보존기간 고려사항: docs/file-event-logging.md
+    #
+    # ⚠ 이름에는 사용자의 로컬 경로(홈 디렉터리 이름 등)가 들어갈 수 있다.
+    # ⚠ DB 마이그레이션 0046 을 **먼저** 적용한 뒤 켠다(worker 는 테이블이 없어도 사용량 기록은
+    #    계속하지만 그동안의 파일 이벤트는 버려진다).
+    FILE_EVENT_LOGGING_ENABLED: "false"
+    # 파일 경로로 취급할 도구 허용목록 추가/덮어쓰기(JSON). 비우면 기본 목록(Read, Write, Edit,
+    # MultiEdit, NotebookRead, NotebookEdit, read_file, write_file, edit_file). 형식:
+    #   {"tool_name": {"kind": "tool_read|tool_write", "path_keys": ["path"], "content_keys": ["content"]}}
+    FILE_EVENT_TOOLS_JSON: ""
+    # 요청 한 건에서 기록하는 이벤트 상한.
+    FILE_EVENT_MAX_PER_REQUEST: "50"
 
     # ── Bedrock Guardrail 전달. GUARDRAIL_ID 가 비어 있으면 완전 비활성(Bedrock 호출이 기존과 바이트 동일). ──
     # 값은 가드레일 생성 결과의 ID 와 숫자 버전(DRAFT 금지). 즉시 롤백 = GUARDRAIL_ID: "" 로 helm upgrade.
