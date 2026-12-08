@@ -98,6 +98,10 @@ spec:
               value: {{ .Values.database.external.user | quote }}
             - name: APP_DB_PASSWORD
               value: $(DB_PASSWORD)  # env var 참조 (위 DB_PASSWORD 재사용)
+            {{- if .Values.migration.singleAccount }}
+            - name: ROUTING_SINGLE_ACCOUNT
+              value: "true"
+            {{- end }}
           resources:
             {{- toYaml .Values.migration.resources | nindent 12 }}
 ---

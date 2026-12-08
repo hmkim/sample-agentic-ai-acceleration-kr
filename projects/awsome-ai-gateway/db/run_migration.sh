@@ -89,4 +89,25 @@ fi
 
 echo "[migration] upgrading to head"
 alembic upgrade head
+
+# ── 단일 계정 배포: cross-account 역할을 비운다 (opt-in) ─────────────────────────
+# migration 0009 / 0022 는 routing_profiles 에 **다른 계정의 역할 ARN**(예시 계정 번호)을 넣는다.
+# 원래 설계가 client 별로 다른 AWS 계정의 Bedrock 을 쓰는 멀티계정 구성이기 때문이다.
+# Bedrock 을 게이트웨이와 같은 계정에서만 쓰는 배포에는 그 역할이 없으므로, gateway-proxy 가
+# 요청마다 STS AssumeRole 을 시도했다가 AccessDenied 로 실패한 뒤 in-account 로 폴백한다
+# (호출은 성공하지만 요청마다 실패하는 STS 호출 1회 + 경고 로그 2줄:
+#  account_credentials_assume_failed, bedrock_xacct_resolve_failed_fallback_inaccount).
+# ROUTING_SINGLE_ACCOUNT=true 면 그 역할을 NULL 로 되돌려 처음부터 in-account 경로를 타게 한다
+# (0022 의 downgrade 와 같은 UPDATE). 멱등이고, 기본값(false)이면 아무것도 하지 않는다.
+# ⚠ gateway-proxy 는 routing_profile:<client> 를 Redis 에 5분 캐시한다. 이미 떠 있는 배포에서
+#    이 값을 처음 켰다면 최대 5분 뒤에 반영된다.
+# ⚠ alias 별 대상 계정(model_aliases.account_role_arn, 0043)은 건드리지 않는다 — 운영자가 넣은 값이다.
+if [ "${ROUTING_SINGLE_ACCOUNT:-false}" = "true" ]; then
+    if [ -n "$MASTER_URL" ]; then
+        echo "[migration] single-account mode — clearing cross-account roles on model.routing_profiles"
+        psql "$MASTER_URL_NO_PASS" -v ON_ERROR_STOP=1 -c "UPDATE model.routing_profiles SET account_role_arn = NULL, external_id = NULL, updated_at = now() WHERE account_role_arn IS NOT NULL;"
+    else
+        echo "[migration] WARNING: ROUTING_SINGLE_ACCOUNT=true 이지만 DB_MASTER_URL 이 없어 건너뜀"
+    fi
+fi
 echo "[migration] done."

@@ -157,6 +157,18 @@ class Settings(BaseSettings):
     trace_enabled: bool = False
     trace_mask_pii: bool = True
 
+    # ── 요청별 파일 이벤트 (services/file_events.py) ──
+    # 요청이 다룬 파일의 이름/종류/크기/sha256 만 usage.request_files 에 남긴다(내용은 저장
+    # 안 함). 기본 OFF — 꺼져 있으면 /v1/messages 경로는 오늘과 똑같이 동작한다.
+    # ⚠ 이름에는 사용자의 로컬 경로(홈 디렉터리 이름 등)가 들어갈 수 있다.
+    file_event_logging_enabled: bool = False
+    #: 파일 경로로 취급할 도구 허용목록 덧붙임/덮어쓰기(JSON). 비우면 기본 목록만.
+    #: 형식: {"tool_name": {"kind": "tool_read|tool_write", "path_keys": ["path"], "content_keys": ["content"]}}
+    #: 잘못된 JSON 은 기본 목록으로 떨어지고 경고만 남긴다(요청에 영향 없음).
+    file_event_tools_json: str = ""
+    #: 요청당 기록하는 이벤트 상한.
+    file_event_max_per_request: int = 50
+
     # ── Body logging (요청/응답 **본문** → Firehose → S3) ──
     #
     # ⚠️ 이 기능을 켜면 사용자가 프롬프트에 넣은 것이 그대로 durable 저장소로 나간다.
@@ -177,6 +189,22 @@ class Settings(BaseSettings):
     body_log_max_record_bytes: int = 900_000
     #: 워커가 캐시된 플래그를 믿는 시간(초). 토글은 이 시간 안에 반영된다.
     body_log_flag_cache_ttl: float = 5.0
+
+    # ─── Bedrock Guardrail passthrough ───
+    # 가드레일은 호출 파라미터로만 적용된다(IAM 조건키는 강제만). guardrail_id 가 비어 있으면 **완전 비활성**
+    # — 어댑터 호출 바디·kwargs 가 기존과 바이트 동일(providers/guardrail_passthrough.py). 즉시 롤백 = GUARDRAIL_ID="".
+    #: 가드레일 ID(ARN 아님). env GUARDRAIL_ID.
+    guardrail_id: str = ""
+    #: 숫자 버전(DRAFT 금지 — IAM 조건키 버전 고정과 일치해야 한다). env GUARDRAIL_VERSION.
+    guardrail_version: str = ""
+    #: latest_user(마지막 user 텍스트만 태그, 1~3 유닛) / full(전문 평가, 80~400 유닛). env GUARDRAIL_MODE.
+    guardrail_mode: str = "latest_user"
+    #: 스트리밍 streamProcessingMode: sync(마스킹 보장, 첫 토큰 지연) / async. env GUARDRAIL_STREAM_MODE.
+    guardrail_stream_mode: str = "sync"
+    #: closed(가드레일 오류를 그대로 반환) / open(가드레일 관련 오류면 가드레일 없이 1회 재시도). env GUARDRAIL_FAIL_MODE.
+    guardrail_fail_mode: str = "closed"
+    #: disabled / enabled / enabled_full. trace 는 응답에서 제거되고 요약(건수·유형)만 로그. env GUARDRAIL_TRACE.
+    guardrail_trace: str = "disabled"
     #: 플래그를 읽지 못했을 때의 값. **False 여야 한다** — 설정을 못 읽었다는 이유로
     #: 본문 수집이 켜지면 안 된다(fail-safe 방향).
     body_log_flag_default: bool = False

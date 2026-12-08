@@ -1,0 +1,125 @@
+# Copyright 2026 © Amazon.com and Affiliates: This deliverable is considered Developed Content as defined in the AWS Service Terms.
+
+# ==============================================================================
+# 폐쇄망(closed) 환경 변수 — terraform.tfvars 로 복사 후 수정
+# ==============================================================================
+#
+# 사용법(가이드: deployment/docs/closed-network/README.md):
+#   cp terraform.tfvars.example terraform.tfvars
+#   terraform init \
+#     -backend-config="bucket=<your-tfstate-bucket>" \
+#     -backend-config="dynamodb_table=<your-tflock-table>"
+#   terraform plan -out tfplan && terraform apply tfplan
+#
+# 처음 apply 는 "기반" 단계다: 방화벽·Client VPN 은 끄고 NAT 직결로 올린 뒤, 문서 순서대로 켠다.
+# 주의: terraform.tfvars 는 .gitignore 로 추적 차단됨.
+project     = "llm-gateway"
+environment = "closed"
+aws_region  = "ap-northeast-2"
+azs         = ["ap-northeast-2a", "ap-northeast-2c"]
+
+# ── 주소 계획 ──
+vpc_cidr                 = "10.30.0.0/16"
+public_subnet_cidrs      = ["10.30.0.0/24", "10.30.10.0/24"] # NAT(2a) / IGW 경로
+private_subnet_cidrs     = ["10.30.4.0/24", "10.30.14.0/24"] # Fargate Pods, internal ALB, VPC endpoints
+database_subnet_cidrs    = ["10.30.6.0/24", "10.30.16.0/24"] # Aurora
+elasticache_subnet_cidrs = ["10.30.7.0/24", "10.30.17.0/24"] # Valkey
+mgmt_subnet_cidrs        = ["10.30.3.0/24"]                  # JumpBox (2a)
+client_vpn_subnet_cidrs  = ["10.30.2.0/24", "10.30.12.0/24"] # Client VPN ENI
+firewall_subnet_cidrs    = ["10.30.1.0/28"]                  # Network Firewall endpoint (2a)
+
+# ── Interface Endpoint (vpc 모듈 기본 bedrock/bedrock-runtime/sts + 아래 11 = 14) ──
+# eks 는 방화벽 뒤·private-only 상태에서도 JumpBox 의 `aws eks update-kubeconfig` 가 되도록 포함한다.
+interface_endpoints = [
+  "ecr.api", "ecr.dkr", "logs", "secretsmanager", "kms", "elasticloadbalancing", "ec2",
+  "ssm", "ssmmessages", "ec2messages", "eks", "rds-data", # rds-data: A8 Data API
+]
+
+# 기반 단계는 NAT 직결. 방화벽 전환 때 false 로 바꾸면 network-firewall 모듈이 기본 경로를 소유한다.
+create_private_nat_gateway_route = true # 1단계(기반)는 NAT 직결. 방화벽 전환 때 false
+
+# ── EKS ──
+# eks_cluster_version 은 upstream 기본값(1.36)을 쓴다.
+eks_public_access_cidrs  = ["203.0.113.10/32"] # terraform/helm 을 돌리는 자리의 공인 IP. 마지막 단계에서 [] (private-only)
+extra_fargate_namespaces = ["idp"]                                # 테스트용 IdP(Keycloak)
+eks_access_entries = {
+  deployer = {
+    principal_arn = "arn:aws:iam::123456789012:role/YOUR_DEPLOYER_ROLE"
+    policy_associations = {
+      admin = {
+        policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+        access_scope = { type = "cluster" }
+      }
+    }
+  }
+}
+
+# ── IdP: 외부 OIDC(Entra ID 등) → Cognito 미생성 ──
+enable_cognito        = false
+cognito_domain_suffix = "unused"
+cognito_groups        = []
+
+# ── 사내 레지스트리(ECR 미러) 이미지 — docs/closed-network/README.md 의 이미지 사본 절차로 미리 복사 ──
+alb_controller_image_repository   = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/llm-gateway/mirror/aws-load-balancer-controller"
+alb_controller_image_tag          = "v3.5.0"
+alb_controller_disable_waf_shield = true
+eso_image_repository              = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/llm-gateway/mirror/external-secrets"
+eso_image_tag                     = "v2.11.0"
+
+# ── JumpBox / 로그 ──
+enable_jumpbox          = true
+jumpbox_kubectl_version = "1.36.7"
+idp_hostname            = "idp.example.com"
+log_bucket_name         = "llm-gateway-closed-logs-123456789012"
+log_retention_days      = 30
+
+# ── 부가 기능: 테스트 범위 외 ──
+cowork_role_arn          = ""
+claude_code_374_role_arn = ""
+enable_rds_proxy         = false
+enable_chat_agent        = false
+enable_chat_db_tools     = false
+
+tags = { Project = "llm-gateway-closed", Purpose = "closed-network" }
+
+# ── Client VPN ──
+# 인증 방식: "federated"(조직 IdP SAML, Entra ID 등) 또는 "certificate"(상호 인증서). federated 면 IdP 메타데이터 파일이 필요하다.
+enable_client_vpn                            = false # 2단계에서 true
+client_vpn_authentication_type               = "federated"
+client_vpn_client_root_certificate_chain_arn = "arn:aws:acm:ap-northeast-2:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+client_vpn_server_certificate_arn            = "arn:aws:acm:ap-northeast-2:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+client_vpn_saml_metadata_path                = "idp-saml-metadata.xml" # federated 일 때만 사용
+client_vpn_client_cidr                       = "10.200.0.0/22"
+
+# ── Network Firewall. 생성 → 경로 전환(create_private_nat_gateway_route=false + manage_default_routes=true) ──
+enable_network_firewall                = false # 2단계에서 true
+network_firewall_manage_default_routes = false # 경로 전환 때 true
+network_firewall_allowed_domains       = ["idp.example.com"]
+
+# ── 관리형 부가 기능 토글(로그·감사·PII). 앱 이미지 패치가 필요한 항목(enforce_guardrail_iam)은 꺼 둔다 ──
+enable_app_log_router           = true  # A1
+app_log_pod_execution_role_name = ""    # 비우면 module.eks 출력(application 프로파일 pod execution role)을 쓴다
+enable_cloudtrail               = true  # A2
+enable_invocation_logging_seoul = false # A3 — 3단 게이트
+enable_log_data_protection      = true
+enable_guardrail                = true
+enable_guardrail_cross_region   = false # A5(b) 교차 리전 처리 — 데이터 처리 위치 정책이 허용할 때만
+enforce_guardrail_iam           = false # 패치 이미지(GUARDRAIL_* env) 배포 전에는 켜지 않는다
+enforce_guardrail_version       = ""
+enable_ledger_export            = true
+enable_data_api                 = true
+enable_log_stream_push          = false # A9 — 범위 밖(선언만)
+enable_poc_budget_guard         = true
+enable_audit_athena             = true
+
+audit_log_retention_days  = 365
+retain_audit_data         = true
+invocation_log_class      = "STANDARD"
+pii_regex_account_enabled = false
+guardrail_pii_action      = "ANONYMIZE"
+# audit-reader 역할을 assume 할 주체(감사 담당자 역할 ARN)
+audit_reader_trusted_arns        = ["arn:aws:iam::123456789012:role/YOUR_DEPLOYER_ROLE"]
+poc_budget_limit_usd             = 100
+poc_budget_action_threshold_pct  = 100
+poc_budget_action_approval_model = "MANUAL"                       # 다른 Bedrock 워크로드가 있는 계정이면 MANUAL
+budget_notification_emails      = ["ops@example.com"]

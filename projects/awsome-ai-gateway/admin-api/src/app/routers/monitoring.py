@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -11,10 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import CurrentUser, require_admin
 from app.core.config import get_settings
 from app.core.db import get_db_session
+from app.core.exceptions import ValidationError
 from app.models.auth import User
 from app.models.model import ModelAlias, ModelStatus
-from app.models.usage import UsageLog, UsageStatus
-from app.schemas.common import PAGE_LIMIT_MAX, PAGE_LIMIT_MIN
+from app.models.usage import RequestFile, UsageLog, UsageStatus
+from app.schemas.common import (
+    PAGE_LIMIT_DEFAULT,
+    PAGE_LIMIT_MAX,
+    PAGE_LIMIT_MIN,
+    PaginationMeta,
+)
+from app.schemas.request_files import RequestFileItem, RequestFileListResponse
 
 router = APIRouter(prefix="/admin/monitoring", tags=["Monitoring"])
 
@@ -264,3 +273,136 @@ async def monitoring_users(
         })
 
     return {"users": users}
+
+
+# ── 요청별 파일 이름 (마이그레이션 0046) ──
+#
+# 게이트웨이가 FILE_EVENT_LOGGING_ENABLED 일 때만 기록하므로 꺼져 있으면 목록은 비어 있다(오류 아님).
+# 다른 모니터링 엔드포인트와 같이 ADMIN 전용이다. name 에는 사용자의 로컬 경로가 들어갈 수 있다.
+
+_FILE_KINDS = "^(document|image|tool_read|tool_write)$"
+_FILE_DIRECTIONS = "^(IN|OUT)$"
+#: 기본 조회 구간(시간). start 가 없으면 end 에서 이만큼 거슬러 올라간다.
+_FILES_DEFAULT_WINDOW_HOURS = 24
+
+
+def _encode_files_cursor(row: RequestFile) -> str:
+    raw = f"{row.requested_at.isoformat()}|{row.id}"
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _decode_files_cursor(cursor: str) -> tuple[datetime, int]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode()).decode()
+        ts, _, row_id = raw.rpartition("|")
+        return datetime.fromisoformat(ts), int(row_id)
+    except Exception:
+        raise ValidationError("Invalid cursor") from None
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _file_item(row, email: str | None, display_name: str | None) -> RequestFileItem:
+    return RequestFileItem(
+        id=row.id,
+        request_id=row.request_id,
+        seq=row.seq,
+        direction=row.direction,
+        kind=row.kind,
+        name=row.name,
+        media_type=row.media_type,
+        size_bytes=row.size_bytes,
+        sha256=(row.sha256 or None),
+        tool_name=row.tool_name,
+        user_id=str(row.user_id),
+        user_email=email,
+        user_display_name=display_name,
+        team_id=str(row.team_id),
+        client=row.client,
+        requested_at=row.requested_at.isoformat(),
+    )
+
+
+@router.get("/files", response_model=RequestFileListResponse)
+async def list_request_files(
+    start: datetime | None = Query(default=None, description="구간 시작(포함). 기본: end 의 24시간 전"),
+    end: datetime | None = Query(default=None, description="구간 끝(제외). 기본: 지금"),
+    user_id: uuid.UUID | None = None,
+    team_id: uuid.UUID | None = None,
+    name: str | None = Query(default=None, min_length=1, max_length=256, description="파일 이름 부분 일치(대소문자 무시)"),
+    kind: str | None = Query(default=None, pattern=_FILE_KINDS),
+    direction: str | None = Query(default=None, pattern=_FILE_DIRECTIONS),
+    cursor: str | None = None,
+    limit: int = Query(default=PAGE_LIMIT_DEFAULT, ge=PAGE_LIMIT_MIN, le=PAGE_LIMIT_MAX),
+    admin: CurrentUser = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """시간 범위 안의 파일 이벤트 목록(최신순, 커서 페이지네이션).
+
+    파일 내용은 저장하지 않는다. 원본이 필요하면 본문 로깅이 켜져 있을 때 ``request_id`` 로
+    본문 로그에서 찾는다(docs/file-event-logging.md).
+    """
+    now = datetime.now(timezone.utc)
+    end = end or now
+    start = start or (end - timedelta(hours=_FILES_DEFAULT_WINDOW_HOURS))
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    if start >= end:
+        raise ValidationError("start must be before end")
+
+    stmt = (
+        select(RequestFile, User.email, User.display_name)
+        .outerjoin(User, User.id == RequestFile.user_id)
+        .where(RequestFile.requested_at >= start, RequestFile.requested_at < end)
+    )
+    if user_id is not None:
+        stmt = stmt.where(RequestFile.user_id == user_id)
+    if team_id is not None:
+        stmt = stmt.where(RequestFile.team_id == team_id)
+    if kind is not None:
+        stmt = stmt.where(RequestFile.kind == kind)
+    if direction is not None:
+        stmt = stmt.where(RequestFile.direction == direction)
+    if name is not None:
+        stmt = stmt.where(RequestFile.name.ilike(f"%{_escape_like(name)}%", escape="\\"))
+    if cursor:
+        c_ts, c_id = _decode_files_cursor(cursor)
+        stmt = stmt.where(
+            (RequestFile.requested_at < c_ts)
+            | ((RequestFile.requested_at == c_ts) & (RequestFile.id < c_id))
+        )
+    stmt = stmt.order_by(RequestFile.requested_at.desc(), RequestFile.id.desc()).limit(limit + 1)
+
+    rows = (await session.execute(stmt)).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    items = [_file_item(r[0], r[1], r[2]) for r in rows]
+    next_cursor = _encode_files_cursor(rows[-1][0]) if has_more and rows else None
+    return RequestFileListResponse(
+        items=items,
+        pagination=PaginationMeta(cursor=next_cursor, limit=limit, has_more=has_more),
+    )
+
+
+@router.get("/requests/{request_id}/files", response_model=RequestFileListResponse)
+async def list_files_of_request(
+    request_id: str,
+    admin: CurrentUser = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """요청 한 건의 파일 이벤트 전부(seq 순). 요청에 파일이 없으면 빈 목록."""
+    stmt = (
+        select(RequestFile, User.email, User.display_name)
+        .outerjoin(User, User.id == RequestFile.user_id)
+        .where(RequestFile.request_id == request_id)
+        .order_by(RequestFile.seq)
+    )
+    rows = (await session.execute(stmt)).all()
+    return RequestFileListResponse(
+        items=[_file_item(r[0], r[1], r[2]) for r in rows],
+        pagination=PaginationMeta(cursor=None, limit=len(rows), has_more=False),
+    )

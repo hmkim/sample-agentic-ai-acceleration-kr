@@ -9,6 +9,7 @@
 | `virtual_key_encryption_key` | Virtual Key AES-256-GCM DEK (64-char hex) | admin-api, gateway-proxy | **필수** | `openssl rand -hex 32` |
 | `nextauth_secret` | NextAuth.js 세션 서명 | admin-ui | **필수** | `openssl rand -hex 32` |
 | `jwt_jwks_cache_key` | JWKS 캐시 HMAC (위변조 방지) | admin-api, gateway-proxy | **필수** | `openssl rand -hex 32` |
+| `git_webhook_secret` | GitHub 웹훅 서명(`X-Hub-Signature-256`) 검증용 공유 시크릿 (`GIT_WEBHOOK_SECRET`) | admin-api | **선택** — 없으면 `POST /webhooks/git` 이 503 으로 거부됨 | `openssl rand -hex 32` |
 | DB `password` (gateway 유저) | Aurora/PostgreSQL 연결 비번 | admin-api, gateway-proxy, cost-recorder-worker, scheduler, migration | **필수** | Aurora `manage_master_user_password=true`가 Secrets Manager에 자동 저장 |
 | DB `notification_worker_password` | notification_worker_user 비번 (권한 분리) | notification-worker | **on-prem 선택** (EKS는 단일 gateway 유저 사용) | 운영자가 수동 생성 (마이그레이션 후) |
 | Redis `password` (AUTH 토큰) | ElastiCache / 사내 Redis 인증 | 전 서비스 (worker 포함) | **선택** | ElastiCache는 Terraform이 `random_password`로 자동 생성 |

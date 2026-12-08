@@ -91,3 +91,15 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "image_repository" {
+  description = "폐쇄망: ESO controller 이미지 repository(예: ECR 미러). 빈 값이면 chart 기본값."
+  type        = string
+  default     = ""
+}
+
+variable "image_tag" {
+  description = "폐쇄망: ESO controller 이미지 tag. 빈 값이면 chart appVersion."
+  type        = string
+  default     = ""
+}

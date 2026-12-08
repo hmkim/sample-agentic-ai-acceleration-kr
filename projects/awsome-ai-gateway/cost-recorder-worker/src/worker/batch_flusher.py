@@ -72,6 +72,22 @@ _INSERT_USAGE_LOGS = text(
 )
 
 
+# 요청별 파일 이벤트(0046). (request_id, seq) UNIQUE 라 재처리돼도 중복이 생기지 않는다.
+# user/team/client/requested_at 은 목록 조회가 usage_logs 조인 없이 필터할 수 있게 복사한다.
+_INSERT_REQUEST_FILES = text(
+    """
+    INSERT INTO usage.request_files (
+        request_id, seq, direction, kind, name, media_type, size_bytes, sha256,
+        tool_name, user_id, team_id, client, requested_at
+    ) VALUES (
+        :request_id, :seq, :direction, :kind, :name, :media_type, :size_bytes, :sha256,
+        :tool_name, CAST(:user_id AS uuid), CAST(:team_id AS uuid), :client, :requested_at
+    )
+    ON CONFLICT (request_id, seq) DO NOTHING
+    """
+)
+
+
 #: per-app 예산 하위 한도를 갖는 client 들. gateway-proxy 의 PER_APP_BUDGET_CLIENTS 와
 #: 같아야 한다 — 이쪽이 좁으면 그 앱의 누적 행이 없어 복원이 0 이 되고, 이쪽이 넓으면
 #: 아무도 읽지 않는 행이 쌓인다.
@@ -224,6 +240,7 @@ class BatchFlusher:
                     await session.commit()
                     return
                 await self._insert_usage_logs(session, fresh)
+                await self._insert_request_files(session, fresh)
                 await self._upsert_budget_usages(session, fresh)
                 await session.commit()
         except IntegrityError as ie:
@@ -270,6 +287,7 @@ class BatchFlusher:
                         await session.commit()
                         continue
                     await self._insert_usage_logs(session, [e])
+                    await self._insert_request_files(session, [e])
                     await self._upsert_budget_usages(session, [e])
                     await session.commit()
             except IntegrityError as ie:
@@ -333,6 +351,47 @@ class BatchFlusher:
             for e in entries
         ]
         await session.execute(_INSERT_USAGE_LOGS, params)
+
+    async def _insert_request_files(
+        self, session: AsyncSession, entries: list[CostStreamEntry]
+    ) -> None:
+        """파일 이벤트 INSERT — **과금 행을 지키기 위해 SAVEPOINT 안에서**, 실패는 삼킨다.
+
+        ⚠ 감사용 부가 기록이다. 테이블이 아직 없거나(배포 순서 어긋남) 값이 맞지 않아도
+           같은 트랜잭션의 usage_logs / budget_usages 는 커밋되어야 한다. SAVEPOINT 가 없으면
+           여기서 난 오류가 트랜잭션 전체를 중단시켜 배치가 재시도 루프에 빠진다.
+        """
+        params = [
+            {
+                "request_id": e.request_id,
+                "seq": seq,
+                "direction": f.direction,
+                "kind": f.kind,
+                "name": f.name,
+                "media_type": f.media_type,
+                "size_bytes": f.size_bytes,
+                "sha256": f.sha256,
+                "tool_name": f.tool_name,
+                "user_id": e.user_id,
+                "team_id": e.team_id,
+                "client": e.client,
+                "requested_at": datetime.fromisoformat(e.requested_at),
+            }
+            for e in entries
+            for seq, f in enumerate(e.files)
+        ]
+        if not params:
+            return
+        try:
+            async with session.begin_nested():
+                await session.execute(_INSERT_REQUEST_FILES, params)
+        except Exception:
+            logger.warning(
+                "request_files_insert_failed",
+                requests=len(entries),
+                events=len(params),
+                exc_info=True,
+            )
 
     async def _upsert_budget_usages(
         self, session: AsyncSession, entries: list[CostStreamEntry]

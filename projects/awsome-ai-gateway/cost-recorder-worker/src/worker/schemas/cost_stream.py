@@ -10,12 +10,33 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
 # usage_logs.aws_account_id 는 VARCHAR(12) 다(0045). 형식이 어긋난 값 하나가 INSERT 를 실패시키면
 # 그 배치 전체가 기록되지 않으므로(XACK 안 됨 → 재시도 반복) 여기서 걸러 None 으로 둔다.
 _ACCOUNT_ID_RE = re.compile(r"[0-9]{12}")
+
+# usage.request_files (0046) 의 허용값/상한. 어긋난 이벤트는 그 이벤트만 버린다 — 부가 정보
+# 하나 때문에 과금 행(같은 배치의 usage_logs INSERT)이 실패하면 안 된다.
+_FILE_DIRECTIONS = ("IN", "OUT")
+_FILE_KINDS = ("document", "image", "tool_read", "tool_write")
+_FILE_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_MAX_FILES_PER_ENTRY = 100
+_MAX_FILE_NAME = 1024
+
+
+class FileEvent(BaseModel):
+    """요청 한 건에 딸린 파일 이벤트 한 줄(내용 없음 — 이름/종류/크기/해시/도구 이름뿐)."""
+
+    direction: str
+    kind: str
+    name: str | None = None
+    media_type: str | None = None
+    size_bytes: int | None = None
+    sha256: str | None = None
+    tool_name: str | None = None
 
 
 class CostStreamEntry(BaseModel):
@@ -74,5 +95,38 @@ class CostStreamEntry(BaseModel):
         if isinstance(v, str) and _ACCOUNT_ID_RE.fullmatch(v):
             return v
         return None
+
+    # 요청별 파일 이벤트(0046). 필드 없는 엔트리(구 gateway/기능 OFF)는 [] 다.
+    files: list[FileEvent] = Field(default_factory=list)
+
+    @field_validator("files", mode="before")
+    @classmethod
+    def _sanitize_files(cls, v: Any) -> list[dict]:
+        """깨진 이벤트는 개별로 버린다. 통째로 이상하면 빈 리스트 — 절대 검증 예외를 내지 않는다."""
+        if not isinstance(v, list):
+            return []
+        clean: list[dict] = []
+        for item in v[:_MAX_FILES_PER_ENTRY]:
+            if not isinstance(item, dict):
+                continue
+            if item.get("direction") not in _FILE_DIRECTIONS or item.get("kind") not in _FILE_KINDS:
+                continue
+            name = item.get("name")
+            size = item.get("size_bytes")
+            digest = item.get("sha256")
+            media = item.get("media_type")
+            tool = item.get("tool_name")
+            clean.append(
+                {
+                    "direction": item["direction"],
+                    "kind": item["kind"],
+                    "name": name[:_MAX_FILE_NAME] if isinstance(name, str) and name else None,
+                    "media_type": media[:128] if isinstance(media, str) and media else None,
+                    "size_bytes": size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else None,
+                    "sha256": digest if isinstance(digest, str) and _FILE_SHA256_RE.fullmatch(digest) else None,
+                    "tool_name": tool[:128] if isinstance(tool, str) and tool else None,
+                }
+            )
+        return clean
 
     schema_version: int = Field(default=2)

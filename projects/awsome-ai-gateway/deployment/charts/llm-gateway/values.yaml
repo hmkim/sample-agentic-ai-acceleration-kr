@@ -362,6 +362,12 @@ observability:
 # ----------------------------------------------------------------------------
 migration:
   enabled: true
+  # Bedrock 을 게이트웨이와 **같은 AWS 계정**에서만 쓰는 배포면 true.
+  # migration 이 넣는 routing_profiles 의 cross-account 역할(다른 계정의 역할 ARN)을 NULL 로 되돌려
+  # gateway-proxy 가 요청마다 실패하는 STS AssumeRole 을 시도하지 않게 한다(db/run_migration.sh).
+  # terraform 에서 cowork_role_arn / claude_code_374_role_arn 을 "" 로 둔 배포가 여기에 해당한다.
+  # 멀티계정 배포(기본)는 false 로 둔다.
+  singleAccount: false
   image:
     repository: "llm-gateway/migration"
     tag: "1.0.52-head0033"  # = 라이브(dev·prod). alembic head 0033
@@ -547,6 +553,32 @@ gatewayProxy:
     # 초과 레코드는 버려진다(요청은 영향 없음). 위 스트림과 같은 버킷이어야 조회 경로가
     # 하나로 유지된다.
     BODY_LOG_S3_BUCKET: ""
+    # ── 요청별 파일 이름 기록 (기본 OFF) ──
+    #
+    # 켜면 /v1/messages 요청이 다룬 파일의 **이름/종류/미디어 타입/크기/sha256/도구 이름**을
+    # usage.request_files 에 남긴다(파일 내용은 저장하지 않는다). 관리자는
+    # GET /admin/monitoring/files 로 조회한다. 설명·보존기간 고려사항: docs/file-event-logging.md
+    #
+    # ⚠ 이름에는 사용자의 로컬 경로(홈 디렉터리 이름 등)가 들어갈 수 있다.
+    # ⚠ DB 마이그레이션 0046 을 **먼저** 적용한 뒤 켠다(worker 는 테이블이 없어도 사용량 기록은
+    #    계속하지만 그동안의 파일 이벤트는 버려진다).
+    FILE_EVENT_LOGGING_ENABLED: "false"
+    # 파일 경로로 취급할 도구 허용목록 추가/덮어쓰기(JSON). 비우면 기본 목록(Read, Write, Edit,
+    # MultiEdit, NotebookRead, NotebookEdit, read_file, write_file, edit_file). 형식:
+    #   {"tool_name": {"kind": "tool_read|tool_write", "path_keys": ["path"], "content_keys": ["content"]}}
+    FILE_EVENT_TOOLS_JSON: ""
+    # 요청 한 건에서 기록하는 이벤트 상한.
+    FILE_EVENT_MAX_PER_REQUEST: "50"
+
+    # ── Bedrock Guardrail 전달. GUARDRAIL_ID 가 비어 있으면 완전 비활성(Bedrock 호출이 기존과 바이트 동일). ──
+    # 값은 가드레일 생성 결과의 ID 와 숫자 버전(DRAFT 금지). 즉시 롤백 = GUARDRAIL_ID: "" 로 helm upgrade.
+    # IAM 조건키(bedrock:GuardrailIdentifier)로 강제하는 경우 이 버전과 조건키 버전이 다르면 모든 Bedrock 호출이 거부된다.
+    GUARDRAIL_ID: ""
+    GUARDRAIL_VERSION: ""
+    GUARDRAIL_MODE: "latest_user"      # latest_user(마지막 user 텍스트만 평가) | full(요청 전문)
+    GUARDRAIL_STREAM_MODE: "sync"      # sync(마스킹 보장) | async
+    GUARDRAIL_FAIL_MODE: "closed"      # closed(오류 그대로) | open(가드레일 오류만 가드레일 없이 1회 재시도)
+    GUARDRAIL_TRACE: "disabled"        # disabled | enabled | enabled_full — trace 는 응답에서 제거되고 요약만 로그
 
 # ----------------------------------------------------------------------------
 # Admin API (U2, control-plane) — 관리자 REST API + VK 발급
@@ -649,6 +681,15 @@ adminApi:
     # BEDROCK_INVOCATION_LOG_GROUP: ""
     # BEDROCK_INVOCATION_LOG_REGION: "us-east-2"
     # BEDROCK_INVOCATION_LOG_BODIES_ENABLED: "false"
+
+  # POST /webhooks/git 의 GitHub 서명(X-Hub-Signature-256) 검증 시크릿.
+  # false(기본)면 시크릿이 없어서 admin-api 가 이 라우트를 503 으로 거부한다(fail closed).
+  # true 로 켜려면 secretName 의 Secret 에 secretKey 키(값은 `openssl rand -hex 32`)를 먼저 만든다.
+  # ExternalSecret 모드에서는 Secrets Manager 의 .../app 시크릿에 같은 이름의 property 가 있어야 sync 된다.
+  gitWebhook:
+    enabled: false
+    secretName: "llm-gateway-app"
+    secretKey: "git_webhook_secret"
 
   # --------------------------------------------------------------------------
   # OIDC 인증 (Cognito / Keycloak / Okta / Azure AD / IC)

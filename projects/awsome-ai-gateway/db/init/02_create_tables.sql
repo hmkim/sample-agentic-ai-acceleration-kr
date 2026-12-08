@@ -880,3 +880,35 @@ BEGIN
         ALTER TABLE usage.usage_logs ADD COLUMN aws_account_id VARCHAR(12);
     END IF;
 END $$;
+
+-- ============================================================
+-- migration 0046: 요청별 파일 이름 기록 (usage.request_files)
+-- ============================================================
+-- 요청이 다룬 파일의 이름/종류/미디어 타입/크기/sha256/도구 이름만 남긴다(내용은 저장 안 함).
+-- 게이트웨이가 FILE_EVENT_LOGGING_ENABLED 일 때만 cost:stream 에 실어 보내고, cost-recorder-worker
+-- 가 SAVEPOINT 안에서 INSERT 한다. 이름에는 사용자의 로컬 경로가 들어갈 수 있다 — 조회는 ADMIN 전용.
+-- 설계/롤백/배포 순서는 db/versions/0046_request_files.py 의 docstring 참조(같은 내용을 미러링).
+CREATE TABLE IF NOT EXISTS usage.request_files (
+    id            BIGSERIAL     PRIMARY KEY,
+    request_id    VARCHAR(128)  NOT NULL REFERENCES usage.usage_logs(request_id) ON DELETE CASCADE,
+    seq           SMALLINT      NOT NULL,
+    direction     VARCHAR(3)    NOT NULL,
+    kind          VARCHAR(16)   NOT NULL,
+    name          VARCHAR(1024),
+    media_type    VARCHAR(128),
+    size_bytes    BIGINT,
+    sha256        CHAR(64),
+    tool_name     VARCHAR(128),
+    user_id       UUID          NOT NULL,
+    team_id       UUID          NOT NULL,
+    client        VARCHAR(64),
+    requested_at  TIMESTAMPTZ   NOT NULL,
+    created_at    TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    CONSTRAINT uq_request_files_request_seq UNIQUE (request_id, seq),
+    CONSTRAINT ck_request_files_direction CHECK (direction IN ('IN', 'OUT')),
+    CONSTRAINT ck_request_files_kind CHECK (kind IN ('document', 'image', 'tool_read', 'tool_write'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_request_files_requested_at ON usage.request_files (requested_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_request_files_user_time    ON usage.request_files (user_id, requested_at DESC);
+CREATE INDEX IF NOT EXISTS idx_request_files_team_time    ON usage.request_files (team_id, requested_at DESC);

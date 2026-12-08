@@ -1,0 +1,210 @@
+# Copyright 2026 © Amazon.com and Affiliates: This deliverable is considered Developed Content as defined in the AWS Service Terms.
+# ============================================================================
+# AWS EKS Fargate — 폐쇄망(closed-network) 환경 오버라이드
+# ----------------------------------------------------------------------------
+# 전제(폐쇄망 요건):
+#  - 사용자는 사설 VPN 으로만 진입하고, 웹 3종(gateway / admin-ui / admin-api)은 **internal ALB + HTTPS(ACM)** 만 둔다.
+#    HTTP 리스너 없음. 인터넷에 노출되는 리스너가 없다.
+#  - 로그인은 외부 OIDC IdP(예: Entra ID, Keycloak). Cognito 를 쓰지 않으며 dev 로그인은 꺼 둔다.
+#    APP_ENV=closed 는 개발 환경 목록(dev/development/local/test)에 없으므로 차트가 dev 로그인을 거부한다.
+#  - Pod 는 인터넷 레지스트리를 직접 당기지 않는다. 외부 이미지(migration 대기용 kubectl, otel sidecar)는
+#    사내 레지스트리(ECR) 사본을 쓴다. 사본 만들기: docs/closed-network/02-images-and-secrets.md
+#  - 관측 스택(kube-prometheus-stack / prometheus-adapter / otel-collector)은 설치하지 않는다(외부 이미지 다수).
+#    HPA 를 끄고 replica 를 고정한다. 앱 로그는 Fargate 로그 라우터(Terraform enable_app_log_router)로 CloudWatch Logs 에 남는다.
+#
+# 이 파일에는 배포마다 다른 값(도메인, 인증서 ARN, IdP 주소, 로그 버킷)을 두지 않는다.
+# 그런 값은 배포 자리 전용 파일에 두고 EXTRA_VALUES_FILE 로 얹는다:
+#   EXTRA_VALUES_FILE=/path/to/closed-overrides.yaml ./scripts/install-eks.sh closed
+# 예시: docs/closed-network/examples/closed-overrides.example.yaml
+# ============================================================================
+
+global:
+  environment: closed            # → APP_ENV=closed, Secrets Manager 경로 /llm-gateway/closed/{app,db,redis}
+  deploymentMode: eks-fargate
+  commonLabels:
+    environment: closed
+    managed-by: terraform
+  # imageRegistry 는 install-eks.sh 가 배포 계정의 ECR 주소로 주입한다.
+
+aws:
+  region: ap-northeast-2
+  allowedStsRegions: [ap-northeast-2]
+  allowedIamRoles: [Admin]
+
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  secretPathPrefix: "/llm-gateway/"
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: aws-secrets-manager
+
+database:
+  enabled: false
+  external:
+    # host / name / masterPasswordRemoteKey 는 install-eks.sh 가 terraform output 으로 주입한다.
+    port: 5432
+    user: gateway
+    notificationWorkerUser: gateway
+    passwordSecretName: llm-gateway-db
+    sslMode: require
+    poolSize: 5
+    maxOverflow: 10
+    statementCacheSize: 0
+    masterPasswordRemoteProperty: password
+
+redis:
+  enabled: false
+  poolSize: 40
+  external:
+    port: 6379
+    tls: true
+    clusterMode: false
+    passwordSecretName: llm-gateway-redis
+    passwordSecretKey: password
+
+# ── Ingress: internal ALB, HTTPS only ──────────────────────────────────────
+# 배포 자리 파일에서 채울 것:
+#   ingress.annotations."alb.ingress.kubernetes.io/certificate-arn"  (호스트 3개를 덮는 ACM 인증서)
+#   ingress.annotations."alb.ingress.kubernetes.io/load-balancer-attributes" 의 access_logs.s3.bucket
+#   ingress.{gateway,adminUi,adminApi}.host
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:ap-northeast-2:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/backend-protocol: HTTP
+    alb.ingress.kubernetes.io/healthcheck-protocol: HTTP
+    # VPC 내부(VPN 클라이언트 ENI, 점프박스, Pod)만. VPC CIDR 이 다르면 배포 자리 파일에서 바꾼다.
+    alb.ingress.kubernetes.io/inbound-cidrs: 10.30.0.0/16
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300,routing.http.drop_invalid_header_fields.enabled=true
+  gateway:
+    host: gw.example.com
+    path: /
+    pathType: Prefix
+    tls: { enabled: false, secretName: "" }   # TLS 는 ALB(ACM) 에서 종단한다
+    annotations:
+      alb.ingress.kubernetes.io/healthcheck-path: /health
+      alb.ingress.kubernetes.io/load-balancer-name: llm-gateway-closed-gw
+  adminUi:
+    host: admin.example.com
+    path: /
+    pathType: Prefix
+    tls: { enabled: false, secretName: "" }
+    annotations:
+      alb.ingress.kubernetes.io/load-balancer-name: llm-gateway-closed-admin
+  adminApi:
+    host: api.example.com
+    path: /
+    pathType: Prefix
+    tls: { enabled: false, secretName: "" }
+    annotations:
+      alb.ingress.kubernetes.io/healthcheck-path: /health
+      alb.ingress.kubernetes.io/load-balancer-name: llm-gateway-closed-api
+
+# ── gateway-proxy ──────────────────────────────────────────────────────────
+gatewayProxy:
+  replicaCount: 1
+  autoscaling: { enabled: false }
+  podDisruptionBudget: { enabled: false }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: 1000m, memory: 1Gi }
+  streaming: { disconnectDrainTimeout: 30, idleTimeout: 240 }
+  env:
+    WORKERS: "2"
+    WEB_SEARCH_ENABLED: "false"          # 웹 검색(AgentCore)은 폐쇄망 범위 밖
+    AGENTCORE_GATEWAY_URL: ""
+    AGENTCORE_REGION: ap-northeast-2
+    AGENTCORE_TARGET_ID: web-search-tool
+
+# ── admin-api: 외부 OIDC ───────────────────────────────────────────────────
+# 배포 자리 파일에서 채울 것: adminApi.oidc.issuerUrl, adminApi.oidc.audience, adminApi.oidc.adminUiClientId,
+#   adminApi.adminBootstrap.emails
+adminApi:
+  replicaCount: 1
+  autoscaling: { enabled: false }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: 1000m, memory: 1Gi }
+  oidc:
+    enabled: true
+    issuerUrl: "https://idp.example.com/realms/example"   # Entra: https://login.microsoftonline.com/<tenant>/v2.0
+    audience: "llm-gateway"                               # CLI 교환(/v1/auth/exchange) 토큰의 aud. Entra: 앱 등록 client id
+    # 관리 콘솔 SSO: admin-ui 가 쓰는 client id. 채우면 admin-api 가 issuer JWKS 로 콘솔 토큰을 검증한다
+    # (auth.admin_jwt_configs 에 PEM 을 등록할 필요 없음, 키 회전 자동 추종). adminUi.env.OIDC_CLIENT_ID 와 같아야 한다.
+    adminUiClientId: "llm-gateway"
+    providerName: "oidc:external"
+    jwksCacheTtlSeconds: 3600
+    userIdClaim: sub
+    emailClaim: email                 # 메일 없는 사용자는 preferred_username 으로 폴백된다
+    nameClaim: name
+    groupsClaim: roles                # 앱 역할(App roles) → roles 클레임. Entra 그룹 클레임은 GUID 라 쓰지 않는다
+    groupPrefix: Claude_
+    rejectUnmatchedGroups: true
+    requiredGroup: ""
+    vkTtlHours: 1
+  adminBootstrap:
+    emails: []
+    groups: [ClaudeAdmin]             # 관리자 역할. 관리자도 팀 역할(Claude_<team>)이 하나 있어야 프로비저닝된다
+  env:
+    DEV_LOGIN_ENABLED: "false"
+    AGENTCORE_REGION: ap-northeast-2
+    AGENTCORE_RUNTIME_ARN: ""
+    CHAT_STAGING_BUCKET: ""
+
+# ── admin-ui: 브라우저 PKCE(public client) ─────────────────────────────────
+# 배포 자리 파일에서 채울 것: OIDC_CLIENT_ID, OIDC_AUTHORIZE_URL, OIDC_TOKEN_URL, OIDC_REDIRECT_URI
+# IdP 쪽 허용 콜백: https://<admin host>/api/auth/callback
+adminUi:
+  replicaCount: 1
+  autoscaling: { enabled: false }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 768Mi }
+  env:
+    NODE_ENV: production
+    NEXT_TELEMETRY_DISABLED: "1"
+    OTEL_SERVICE_NAME: admin-ui
+    DEV_LOGIN_ENABLED: "false"
+    OIDC_CLIENT_ID: "llm-gateway"
+    OIDC_AUTHORIZE_URL: "https://idp.example.com/realms/example/protocol/openid-connect/auth"
+    OIDC_TOKEN_URL: "https://idp.example.com/realms/example/protocol/openid-connect/token"
+    OIDC_REDIRECT_URI: "https://admin.example.com/api/auth/callback"
+    OIDC_SCOPES: "openid profile email"
+
+# ── workers / scheduler / migration ────────────────────────────────────────
+costRecorderWorker:
+  replicaCount: 1
+  autoscaling: { enabled: false }
+  resources: { requests: { cpu: 250m, memory: 512Mi } }
+notificationWorker:
+  replicaCount: 1
+  autoscaling: { enabled: false }
+  resources: { requests: { cpu: 250m, memory: 512Mi } }
+  serviceAccount: { annotations: {} }
+  email:
+    provider: mock
+    internalApi: { url: "", fromAddress: no-reply@example.com, fromName: LLM Gateway }
+scheduler:
+  resources: { requests: { cpu: 250m, memory: 512Mi } }
+migration:
+  singleAccount: true # 이 구성은 Bedrock 을 같은 계정에서만 쓴다 (values.yaml 의 설명 참고)
+  enabled: true
+  waitForSecret:
+    # Docker Hub 원본(digest 고정)의 사내 레지스트리 사본. 배포 자리 파일에서 레지스트리 주소를 넣는다.
+    image: "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/llm-gateway/mirror/kubectl@sha256:b29d8c1665b70817259ceecaea16ab27aab6368b48daf485d19436c809067492"
+
+# ── 관측: collector 를 두지 않는다(위 머리말). sidecar 로 돌릴 때를 위해 이미지만 사본 경로로 둔다 ──
+observability:
+  otel:
+    mode: in-cluster
+    endpoint: otel-collector.observability.svc.cluster.local:4317
+    protocol: grpc
+    sidecarImage:
+      repository: "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/llm-gateway/mirror/opentelemetry-collector-contrib"
+      tag: "0.113.0"

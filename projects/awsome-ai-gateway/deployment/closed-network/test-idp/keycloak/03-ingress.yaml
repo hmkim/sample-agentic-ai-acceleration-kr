@@ -1,0 +1,34 @@
+# Keycloak internal ALB (443, ACM). 공개 노출은 CloudFront(VPC origin)가 이 ALB 를 오리진으로 쓴다.
+# 치환 필요: ${IDP_HOSTNAME} ${SEOUL_CERT_ARN} ${IDP_ALB_SG_ID}(cloudfront-idp TF output: CloudFront origin-facing
+# prefix list + VPC CIDR 443 허용) ${LOG_BUCKET}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  namespace: idp
+  annotations:
+    alb.ingress.kubernetes.io/load-balancer-name: llm-gateway-closed-idp
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: ${SEOUL_CERT_ARN}
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/security-groups: ${IDP_ALB_SG_ID}
+    alb.ingress.kubernetes.io/manage-backend-security-group-rules: "true"
+    alb.ingress.kubernetes.io/healthcheck-path: /realms/demo
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "15"
+    alb.ingress.kubernetes.io/success-codes: "200"
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=60,access_logs.s3.enabled=true,access_logs.s3.bucket=${LOG_BUCKET},access_logs.s3.prefix=alb/idp,routing.http.drop_invalid_header_fields.enabled=true
+    alb.ingress.kubernetes.io/tags: Project=llm-gateway-closed,Component=idp
+spec:
+  ingressClassName: alb
+  rules:
+    - host: ${IDP_HOSTNAME}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port: { number: 8080 }

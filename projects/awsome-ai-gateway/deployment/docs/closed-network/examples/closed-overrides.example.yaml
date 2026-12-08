@@ -1,0 +1,43 @@
+# 배포 자리 전용 덮어쓰기 예시 — 복사해서 값을 채우고 git 에 넣지 않는다.
+#   EXTRA_VALUES_FILE=/path/to/closed-overrides.yaml ./scripts/install-eks.sh closed
+# helm 은 뒤에 온 --values 가 앞의 값을 덮으므로 values-eks-fargate-closed.yaml 보다 우선한다.
+
+# 앱 이미지 태그(7종 모두 같은 커밋으로 빌드했다면 같은 값)
+gatewayProxy: { image: { tag: "<tag>" } }
+adminApi:
+  image: { tag: "<tag>" }
+  oidc:
+    issuerUrl: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+    audience: "<client-id>"
+    adminUiClientId: "<client-id>"
+    providerName: "oidc:entra"
+  adminBootstrap:
+    emails: ["admin@example.com"]
+adminUi:
+  image: { tag: "<tag>" }
+  env:
+    OIDC_CLIENT_ID: "<client-id>"
+    OIDC_AUTHORIZE_URL: "https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize"
+    OIDC_TOKEN_URL: "https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token"
+    OIDC_REDIRECT_URI: "https://admin.example.com/api/auth/callback"
+scheduler: { image: { tag: "<tag>" } }
+notificationWorker: { image: { tag: "<tag>" } }
+costRecorderWorker: { image: { tag: "<tag>" } }
+migration:
+  image: { tag: "<tag>" }
+  waitForSecret:
+    image: "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/llm-gateway/mirror/kubectl@sha256:b29d8c1665b70817259ceecaea16ab27aab6368b48daf485d19436c809067492"
+
+ingress:
+  annotations:
+    alb.ingress.kubernetes.io/certificate-arn: "arn:aws:acm:ap-northeast-2:123456789012:certificate/<id>"
+    # terraform output -raw log_bucket
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300,access_logs.s3.enabled=true,access_logs.s3.bucket=<log-bucket>,access_logs.s3.prefix=alb/app,routing.http.drop_invalid_header_fields.enabled=true
+  gateway: { host: gw.example.com }
+  adminUi: { host: admin.example.com }
+  adminApi: { host: api.example.com }
+
+observability:
+  otel:
+    sidecarImage:
+      repository: "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/llm-gateway/mirror/opentelemetry-collector-contrib"

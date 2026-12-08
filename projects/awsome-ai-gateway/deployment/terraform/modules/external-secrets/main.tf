@@ -53,6 +53,22 @@ resource "helm_release" "external_secrets" {
     value = var.environment == "prod" ? "2" : "1"
   }
 
+  # 폐쇄망: 사내 레지스트리(ECR 미러) 이미지. chart 2.x 는 controller 하나만 배포한다.
+  dynamic "set" {
+    for_each = var.image_repository != "" ? toset(["image.repository"]) : toset([])
+    content {
+      name  = set.value
+      value = var.image_repository
+    }
+  }
+  dynamic "set" {
+    for_each = var.image_tag != "" ? toset(["image.tag"]) : toset([])
+    content {
+      name  = set.value
+      value = var.image_tag
+    }
+  }
+
   # --------------------------------------------------------------------------
   # chart major >= 1 에서만: webhook·cert-controller 비활성 + CRD 서빙 플래그
   # (local.v1_only_settings, 아래 dynamic "set"). 0.10.x 에서는 아무것도 넣지 않는다.

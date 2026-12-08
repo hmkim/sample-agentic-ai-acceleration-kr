@@ -11,6 +11,7 @@ from typing import Any
 import structlog
 from botocore.exceptions import ClientError
 
+from app.providers import guardrail_passthrough as gr
 from app.providers.base import ProviderAdapter
 from app.schemas.domain import TokenUsage
 from app.services.account_credentials import (
@@ -68,6 +69,16 @@ def _request_id_headers(response: dict) -> dict:
     return {"x-amzn-requestid": rid} if rid else {}
 
 
+def _load_guardrail_config() -> gr.GuardrailConfig:
+    try:
+        from app.config import get_settings
+
+        return gr.GuardrailConfig.from_settings(get_settings())
+    except Exception:  # 설정을 못 읽으면 비활성(기존 동작) — 가드레일 때문에 게이트웨이가 죽으면 안 된다
+        logger.warning("guardrail_config_unavailable_disabled", exc_info=True)
+        return gr.GuardrailConfig()
+
+
 class BedrockAdapter(ProviderAdapter):
     """AWS Bedrock Runtime adapter (boto3 기반).
 
@@ -90,6 +101,7 @@ class BedrockAdapter(ProviderAdapter):
         fallback_client=None,
         account_clients=None,
         account_region: str | None = None,
+        guardrail: gr.GuardrailConfig | None = None,
     ) -> None:
         self._client = bedrock_client
         self._client_resolver = client_resolver
@@ -105,6 +117,23 @@ class BedrockAdapter(ProviderAdapter):
         #: resolver 가 있는 **요청 단위** 어댑터(routers/messages.py)에서만 바뀐다 — 공유되는
         #: 레지스트리 어댑터는 resolver 가 없으므로 이 값을 건드리지 않는다.
         self.served_by_fallback = False
+        # 가드레일 전달 설정(env). None 이면 Settings 에서 읽는다. guardrail_id 가 비면 enabled=False 라서
+        # 아래 호출부는 기존과 바이트 동일한 body·kwargs 를 쓴다.
+        self._guardrail = guardrail if guardrail is not None else _load_guardrail_config()
+
+    def _guardrail_fail_open(self, e: ClientError, model_id: str) -> bool:
+        """fail_mode == open 이고 오류가 가드레일 관련일 때만 True(가드레일 없이 1회 재시도). closed 면 항상 False."""
+        g = self._guardrail
+        if not g.enabled:
+            return False
+        code = e.response.get("Error", {}).get("Code", "")
+        if not gr.is_guardrail_error(str(e)):
+            return False  # 모델/권한/스로틀 오류 — 기존 bedrock_client_error 경로 그대로
+        if g.fail_mode == "open":
+            logger.warning("guardrail.fail_open", error_code=code, model_id=model_id, guardrail_id=g.id)
+            return True
+        logger.warning("guardrail.error", error_code=code, model_id=model_id, guardrail_id=g.id, fail_mode=g.fail_mode)
+        return False
 
     async def _get_client(self):
         """resolver 있으면 cross-account 클라이언트, 실패 시 in-account fallback."""
@@ -198,33 +227,58 @@ class BedrockAdapter(ProviderAdapter):
         try:
             if account is None:
                 client = await self._get_client()
+            g = self._guardrail
             if path_suffix in ("invoke", ""):
-                response = await loop.run_in_executor(
-                    _bedrock_executor,
-                    lambda: client.invoke_model(
-                        modelId=model_id,
-                        body=request_body,
-                        contentType="application/json",
-                        accept="application/json",
-                    ),
-                )
+                gr_body = gr.wrap_latest_user_text(request_body, g, stream=False)
+                gr_kwargs = g.invoke_kwargs()
+                try:
+                    response = await loop.run_in_executor(
+                        _bedrock_executor,
+                        lambda: client.invoke_model(
+                            modelId=model_id,
+                            body=gr_body,
+                            contentType="application/json",
+                            accept="application/json",
+                            **gr_kwargs,
+                        ),
+                    )
+                except ClientError as e:
+                    if not self._guardrail_fail_open(e, model_id):
+                        raise
+                    response = await loop.run_in_executor(
+                        _bedrock_executor,
+                        lambda: client.invoke_model(
+                            modelId=model_id,
+                            body=request_body,
+                            contentType="application/json",
+                            accept="application/json",
+                        ),
+                    )
                 body = response["body"].read()
                 try:
                     parsed = json.loads(body)
                     usage = _extract_bedrock_usage(parsed)
+                    if g.enabled and gr.has_guardrail_keys(parsed):
+                        # guardrailAction 은 trace OFF 여도 붙는다 → 가드레일 ON 이면 항상 제거. 키가 없으면 body 바이트 그대로.
+                        parsed = gr.scrub_trace(parsed, request_id=_request_id_headers(response).get("x-amzn-requestid"))
+                        body = json.dumps(parsed, ensure_ascii=False).encode()
                 except Exception:
                     usage = TokenUsage()
                 return 200, body, _request_id_headers(response), usage
 
             elif path_suffix == "converse":
-                parsed_req = json.loads(request_body)
+                parsed_req = gr.wrap_latest_user_guard_content(json.loads(request_body), g)
+                gr_conv = g.converse_kwargs(stream=False)
                 response = await loop.run_in_executor(
                     _bedrock_executor,
                     lambda: client.converse(
                         modelId=model_id,
                         **{k: v for k, v in parsed_req.items() if k != "modelId"},
+                        **gr_conv,
                     ),
                 )
+                if g.enabled and isinstance(response, dict):
+                    response = {k: v for k, v in response.items() if k != "trace"}
                 usage = TokenUsage(
                     input_tokens=response.get("usage", {}).get("inputTokens", 0),
                     output_tokens=response.get("usage", {}).get("outputTokens", 0),
@@ -315,32 +369,51 @@ class BedrockAdapter(ProviderAdapter):
         try:
             if account is None:
                 client = await self._get_client()
+            g = self._guardrail
             if path_suffix == "invoke-with-response-stream":
-                response = await loop.run_in_executor(
-                    _bedrock_executor,
-                    lambda: client.invoke_model_with_response_stream(
-                        modelId=model_id,
-                        body=request_body,
-                        contentType="application/json",
-                        accept="application/json",
-                    ),
-                )
+                gr_body = gr.wrap_latest_user_text(request_body, g, stream=True)
+                gr_kwargs = g.invoke_kwargs()
+                try:
+                    response = await loop.run_in_executor(
+                        _bedrock_executor,
+                        lambda: client.invoke_model_with_response_stream(
+                            modelId=model_id,
+                            body=gr_body,
+                            contentType="application/json",
+                            accept="application/json",
+                            **gr_kwargs,
+                        ),
+                    )
+                except ClientError as e:
+                    if not self._guardrail_fail_open(e, model_id):
+                        raise
+                    response = await loop.run_in_executor(
+                        _bedrock_executor,
+                        lambda: client.invoke_model_with_response_stream(
+                            modelId=model_id,
+                            body=request_body,
+                            contentType="application/json",
+                            accept="application/json",
+                        ),
+                    )
                 aws_request_id: str | None = response.get("ResponseMetadata", {}).get("RequestId")
                 stream = response.get("body")
                 return (
                     200,
-                    self._bedrock_stream_gen(stream),
+                    self._bedrock_stream_gen(stream, scrub_guardrail=g.enabled, request_id=aws_request_id),
                     {"Content-Type": "application/vnd.amazon.eventstream"},
                     aws_request_id,
                 )
 
             elif path_suffix == "converse-stream":
-                parsed_req = json.loads(request_body)
+                parsed_req = gr.wrap_latest_user_guard_content(json.loads(request_body), g)
+                gr_conv = g.converse_kwargs(stream=True)
                 response = await loop.run_in_executor(
                     _bedrock_executor,
                     lambda: client.converse_stream(
                         modelId=model_id,
                         **{k: v for k, v in parsed_req.items() if k != "modelId"},
+                        **gr_conv,
                     ),
                 )
                 aws_request_id = response.get("ResponseMetadata", {}).get("RequestId")
@@ -377,7 +450,9 @@ class BedrockAdapter(ProviderAdapter):
 
             return 502, error_gen(), {}, None
 
-    async def _bedrock_stream_gen(self, stream) -> AsyncIterator[bytes]:
+    async def _bedrock_stream_gen(
+        self, stream, *, scrub_guardrail: bool = False, request_id: str | None = None
+    ) -> AsyncIterator[bytes]:
         """Adapt botocore's blocking EventStream iterator to an async generator.
 
         Each `next()` call can block waiting for the next event to arrive over
@@ -406,7 +481,8 @@ class BedrockAdapter(ProviderAdapter):
                 return
             chunk = event.get("chunk", {})
             if "bytes" in chunk:
-                yield chunk["bytes"]
+                # 가드레일 적용 시 마지막 청크의 amazon-bedrock-guardrailAction/-trace 를 클라이언트에 노출하지 않는다.
+                yield gr.scrub_stream_chunk(chunk["bytes"], request_id=request_id) if scrub_guardrail else chunk["bytes"]
 
     async def _converse_stream_gen(self, stream) -> AsyncIterator[bytes]:
         import asyncio

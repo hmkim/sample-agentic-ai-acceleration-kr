@@ -625,6 +625,22 @@ Admin UI → Monitoring 페이지
 - `SLOW_REQUEST`: 5초 초과 응답
 - 각 이벤트: 시각, user_id, model, 상세
 
+### 8.2.1 요청별 파일 이름 조회
+
+요청이 어떤 파일을 다뤘는지 (문서 첨부, 파일 읽기/쓰기 도구 호출) 이름과 크기·해시를 볼 수 있습니다.
+기본은 꺼져 있으며(`FILE_EVENT_LOGGING_ENABLED`), 켜는 방법, 기록 범위, 이름에 사용자 경로가 들어갈 수 있다는 점,
+보존기간과 원본을 찾는 방법은 [docs/file-event-logging.md](../docs/file-event-logging.md) 를 참고하세요.
+
+```bash
+# 최근 24시간, 이름에 "report" 가 들어간 파일 이벤트 (ADMIN 토큰 필요)
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$ADMIN_API/admin/monitoring/files?name=report&limit=50"
+
+# 요청 한 건의 파일 이벤트
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$ADMIN_API/admin/monitoring/requests/<request_id>/files"
+```
+
 ### 8.3 알림
 
 Notification Worker가 자동 발송:
@@ -890,6 +906,8 @@ Request body:
 | GET | `/admin/monitoring/models` | 모델 헬스 |
 | GET | `/admin/monitoring/events` | 이벤트 로그 |
 | GET | `/admin/monitoring/users` | 상위 사용자 |
+| GET | `/admin/monitoring/files` | 요청별 파일 이름 목록 (기본 OFF 기능, 필터·커서 페이지네이션) |
+| GET | `/admin/monitoring/requests/{request_id}/files` | 요청 한 건의 파일 이벤트 |
 
 ---
 
@@ -996,6 +1014,34 @@ Claude Code (Bearer vk-xxx)
 | `ALLOWED_STS_REGIONS` | STS URL 허용 리전 (SSRF 방어) | `["ap-northeast-2"]` |
 | `ALLOWED_AWS_ACCOUNT_IDS` | VK 발급 허용 AWS 계정 ID 목록(12자리). **빈 값이면 게이트웨이가 배포된 계정 하나만 허용** (admin-api 의 IRSA 역할 ARN 에서 읽음). Helm: `aws.allowedAccountIds` | `[]` |
 | `ALLOWED_IAM_ROLES` | VK 발급 허용 IAM Role **이름** 목록. 채우면 그 Role 만 통과하고 IAM 사용자는 거부. **빈 값이면 허용 계정의 모든 principal 허용** | `[]` (주의) |
+
+### Git 웹훅 서명 시크릿 (`POST /webhooks/git`)
+
+GitHub 웹훅(push / pull_request)을 받아 생산성(ROI) 지표를 적재하는 라우트입니다. GitHub 은 Bearer 토큰을 보낼 수 없으므로, 요청 본문에 대한 HMAC-SHA256 서명(`X-Hub-Signature-256`)으로 발신자를 확인합니다.
+
+| 변수 | 설명 | 기본값 |
+|------|------|--------|
+| `GIT_WEBHOOK_SECRET` | 웹훅 서명 검증용 공유 시크릿. Helm: `adminApi.gitWebhook.enabled=true` 로 켜면 `adminApi.gitWebhook.secretName` / `secretKey`(기본 `llm-gateway-app` / `git_webhook_secret`)의 Secret 값이 주입됩니다. 값은 코드·values 에 두지 않습니다. | 없음(빈 값) |
+
+동작:
+
+- 시크릿이 없으면 **모든 요청을 503** 으로 거부합니다(서명 없이 받아 주지 않습니다).
+- `X-Hub-Signature-256` 이 없거나 값이 다르면 401 입니다. 본문이 서명 뒤에 바뀌어도 401 입니다.
+- 서명이 맞은 요청만 본문을 JSON 으로 파싱합니다(JSON 객체가 아니면 400).
+
+설정 순서:
+
+1. 시크릿을 만듭니다: `openssl rand -hex 32`.
+2. `llm-gateway-app` Secret(ExternalSecret 모드면 Secrets Manager 의 `.../app` 시크릿)에 `git_webhook_secret` 키로 저장합니다. ExternalSecret 모드에서는 이 키가 먼저 있어야 sync 가 실패하지 않습니다.
+3. values 에 `adminApi.gitWebhook.enabled: true` 를 설정하고 배포합니다. admin-api 파드가 새 env 로 다시 뜹니다.
+4. GitHub 저장소(또는 조직) **Settings → Webhooks → Add webhook** 에서 다음과 같이 설정합니다.
+   - Payload URL: `https://<admin-api 호스트>/webhooks/git`
+   - Content type: `application/json` (`application/x-www-form-urlencoded` 는 서명 대상 본문이 달라 검증에 실패합니다)
+   - Secret: 1단계에서 만든 값과 같은 값
+   - Events: `push`, `pull_request`
+5. 같은 화면의 **Recent Deliveries** 에서 응답 코드를 확인합니다. 200 이면 정상, 401 이면 시크릿 불일치, 503 이면 admin-api 에 시크릿이 주입되지 않은 것입니다.
+
+> GitHub 이 admin-api 에 도달할 수 있어야 합니다. 폐쇄망·내부 전용 Ingress 에서는 GitHub.com 이 직접 호출하지 못하므로, 사내 GitHub Enterprise 나 별도 중계를 거쳐야 합니다.
 
 ### Admin 주의사항
 

@@ -1,0 +1,83 @@
+# Keycloak 26.7.5 — EKS Fargate, 1 replica, Aurora PostgreSQL 백엔드, TLS 는 internal ALB 종단
+# 치환 필요(apply 스크립트가 envsubst): ${ECR_REGISTRY} ${AURORA_ENDPOINT} ${IDP_HOSTNAME}
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: idp
+  labels: { app: keycloak }
+spec:
+  type: ClusterIP
+  selector: { app: keycloak }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: idp
+  labels: { app: keycloak }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # 단일 replica + 동일 DB: 롤링 시 두 인스턴스가 realm import 를 경쟁하지 않도록
+  selector:
+    matchLabels: { app: keycloak }
+  template:
+    metadata:
+      labels: { app: keycloak }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: keycloak
+          image: ${ECR_REGISTRY}/llm-gateway/mirror/keycloak:26.7.5
+          imagePullPolicy: IfNotPresent
+          args: ["start", "--import-realm"]
+          env:
+            - { name: KC_DB, value: postgres }
+            - { name: KC_DB_URL, value: "jdbc:postgresql://${AURORA_ENDPOINT}:5432/keycloak?sslmode=require" }
+            - { name: KC_HOSTNAME, value: "https://${IDP_HOSTNAME}" }
+            - { name: KC_HOSTNAME_STRICT, value: "true" }
+            - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_PROXY_HEADERS, value: xforwarded }
+            - { name: KC_HEALTH_ENABLED, value: "true" }
+            - { name: KC_METRICS_ENABLED, value: "false" }
+            - { name: KC_LOG_LEVEL, value: "info" }
+            - { name: KC_CACHE, value: local }   # 1 replica, Fargate (JGroups 멀티캐스트 없음)
+            - { name: JAVA_OPTS_KC_HEAP, value: "-Xms1g -Xmx2560m" }
+          envFrom:
+            - secretRef: { name: keycloak-credentials }   # KC_DB_USERNAME/PASSWORD, KC_BOOTSTRAP_ADMIN_*
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: mgmt, containerPort: 9000 }
+          startupProbe:
+            httpGet: { path: /health/started, port: 9000 }
+            periodSeconds: 10
+            failureThreshold: 30     # 최대 5분 (build 단계 포함 시작 ≈60~120s)
+          readinessProbe:
+            httpGet: { path: /health/ready, port: 9000 }
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health/live, port: 9000 }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: "1", memory: 3Gi }
+            limits:   { cpu: "2", memory: 3Gi }   # Fargate: 2 vCPU / 4 GB 급
+          volumeMounts:
+            - name: realm-import
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+      volumes:
+        - name: realm-import
+          secret:
+            secretName: keycloak-realm-import
+            items:
+              - key: realm-demo.json
+                path: realm-demo.json

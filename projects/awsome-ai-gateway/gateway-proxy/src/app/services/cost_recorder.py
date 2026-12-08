@@ -166,6 +166,7 @@ class CostRecorder:
         bedrock_request_id: str | None = None,
         client: str | None = None,
         profile_account=None,
+        file_events: list[dict] | None = None,
     ) -> Decimal:
         """요청 완료 후 critical path 전체를 동기 await으로 수행. 실제 cost_usd 반환.
 
@@ -394,6 +395,7 @@ class CostRecorder:
                 bedrock_request_id=bedrock_request_id,
                 client=client,
                 aws_account_id=aws_account_id,
+                file_events=file_events,
             )
 
         return cost_usd
@@ -416,6 +418,7 @@ class CostRecorder:
         bedrock_request_id: str | None = None,
         client: str | None = None,
         aws_account_id: str | None = None,
+        file_events: list[dict] | None = None,
     ) -> None:
         """XADD cost:stream — worker가 배치 소비하여 DB 쓰기 + threshold pub/sub.
 
@@ -461,6 +464,7 @@ class CostRecorder:
             client=client,
             context_tier=context_tier,
             aws_account_id=aws_account_id,
+            files=file_events,
         )
 
         payload_json = entry.model_dump_json()

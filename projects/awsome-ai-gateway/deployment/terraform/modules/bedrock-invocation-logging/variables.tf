@@ -34,12 +34,48 @@ variable "log_region" {
   type        = string
   default     = "us-east-2"
 
+  # 서울 금지는 variable validation 에서 aws_bedrock_model_invocation_logging_configuration.this 의 precondition 으로
+  # 옮겼다(2026-10-15, 관리형 우선 A3): validation 은 다른 변수를 참조할 수 없어 `allow_seoul` 예외를 표현할 수 없다.
+  # 기본 동작(서울 거부)은 그대로고, 서울은 호출자가 allow_seoul = true 라는 명시적 의도를 남겨야 한다.
+}
+
+variable "allow_seoul" {
+  description = <<-EOT
+    ap-northeast-2 에 켜는 것을 **명시적으로** 허용. 기본 false = 서울 거부(precondition).
+    서울은 이 계정의 모든 앱 Claude 호출이 도는 리전이라, 켜면 그 계정×리전의 **모든 워크로드 본문** 이 수집된다.
+    true 로 올리기 전 (1) `aws bedrock get-model-invocation-logging-configuration --region ap-northeast-2` 가 비어 있고
+    (2) 같은 계정의 다른 서울 Bedrock 워크로드가 없음을 사람이 확인한다(closed-network/tests/managed/v00_preflight.sh).
+    이 경로가 기존 `provision_bedrock_invocation_logging.py --allow-seoul` 을 대체한다(상태 밖 리소스 → 드리프트).
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "s3_delivery_enabled" {
+  description = <<-EOT
+    logging_config.s3_config — **모든** 레코드를 sidecar 버킷 `invocations/` 접두어로도 배달(이중 사본).
+    기본 false(모듈 원칙: 감사 경로는 Logs Insights 하나). 관리형 우선 A13 이 Athena 단일 조인(usage ↔ invocation ↔
+    CloudTrail)을 위해 켠다. 사본은 **원문**(CloudWatch 데이터 보호 정책은 S3 에 미적용)이므로 버킷 읽기는 감사 조회
+    역할로만 허용하고 같은 KMS·같은 보존(large_body_retention_days)을 건다.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "log_group_class" {
+  description = "로그 그룹 클래스 STANDARD / INFREQUENT_ACCESS(수집 단가 절감; 데이터 보호·KMS·내보내기 지원, Live Tail·구독 미지원). 생성 뒤 변경 불가."
+  type        = string
+  default     = "STANDARD"
   validation {
-    # 서울에 켜면 모든 앱의 Claude 프롬프트 본문이 수집된다. 이 모듈로는 불가능하게 한다 —
-    # 정말 필요하면 provision_bedrock_invocation_logging.py --allow-seoul 로 의도를 남긴다.
-    condition     = var.log_region != "ap-northeast-2"
-    error_message = "ap-northeast-2 는 모든 앱의 Claude 호출이 도는 리전이라 본문 수집 대상이 될 수 없습니다. 예외가 필요하면 provision_bedrock_invocation_logging.py --allow-seoul 를 쓰세요."
+    condition     = contains(["STANDARD", "INFREQUENT_ACCESS"], var.log_group_class)
+    error_message = "log_group_class 는 STANDARD 또는 INFREQUENT_ACCESS."
   }
+}
+
+variable "log_group_kms_key_arn" {
+  description = "로그 그룹 암호화 CMK ARN(비우면 CloudWatch 기본 암호화). 키 정책에 logs.<region>.amazonaws.com 문장 필요."
+  type        = string
+  default     = ""
 }
 
 variable "log_group_name" {

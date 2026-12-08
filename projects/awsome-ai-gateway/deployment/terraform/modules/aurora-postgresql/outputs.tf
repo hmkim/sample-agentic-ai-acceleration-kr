@@ -73,3 +73,15 @@ output "application_endpoint" {
   description = "애플리케이션이 쓸 호스트. Proxy 활성화 시 Proxy endpoint, 아니면 Aurora writer endpoint."
   value       = var.enable_rds_proxy ? aws_db_proxy.this[0].endpoint : module.aurora.cluster_endpoint
 }
+
+# ------------------------------------------------------------------------------
+# 관리형 우선(A7 내보내기 · A8 Data API) 가 쓰는 식별자
+# ------------------------------------------------------------------------------
+output "cluster_arn" {
+  description = "Aurora 클러스터 ARN — rds-data:ExecuteStatement 리소스, start-export-task --source-arn"
+  value       = module.aurora.cluster_arn
+}
+
+output "http_endpoint_enabled" {
+  value = var.enable_http_endpoint
+}

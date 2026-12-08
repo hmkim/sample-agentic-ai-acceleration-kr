@@ -31,9 +31,9 @@ variable "private_subnet_ids" {
 }
 
 variable "public_access_cidrs" {
-  description = "dev에서 kubectl 접근 허용 CIDR"
+  # 기본값 없음: 호출하는 루트가 반드시 정한다. [] 면 퍼블릭 엔드포인트가 꺼진다(main.tf).
+  description = "EKS API 퍼블릭 엔드포인트 허용 CIDR 목록 ([] = private-only)"
   type        = list(string)
-  default     = ["0.0.0.0/0"]
 }
 
 variable "application_namespace" {
@@ -82,4 +82,13 @@ variable "access_entries" {
 variable "tags" {
   type    = map(string)
   default = {}
+}
+
+variable "extra_fargate_namespaces" {
+  description = <<-EOT
+    기본 프로파일(kube-system / application / platform) 외에 Fargate 로 띄울 네임스페이스.
+    예: ["idp"] — 테스트용 IdP(Keycloak) 같은 부가 워크로드. 비어 있으면 프로파일을 만들지 않는다.
+  EOT
+  type        = list(string)
+  default     = []
 }

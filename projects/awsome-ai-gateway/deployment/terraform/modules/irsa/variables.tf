@@ -167,3 +167,28 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+# ─── 관리형 우선 A5/A6 — 가드레일 ───
+variable "guardrail_arn" {
+  description = <<-EOT
+    A5. gateway-proxy 가 guardrailIdentifier 로 보내는 가드레일의 ARN(버전 없이). 비어 있지 않으면
+    bedrock:ApplyGuardrail Allow(이 ARN 한정) statement 가 렌더된다. 빈 값 = 가드레일 미사용(기존 정책 그대로).
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "required_guardrail_arn" {
+  description = <<-EOT
+    A6. 가드레일 강제 — 값 = "<guardrail ARN>:<version>"(버전 접미 필수, 조건키 bedrock:GuardrailIdentifier 형식).
+    비어 있지 않으면 Invoke* Allow 에 StringEquals 조건 + DenyInvokeWithoutGuardrail(StringNotEquals) 가 추가된다.
+    ⚠️ gateway-proxy 의 GUARDRAIL_ID/VERSION env 와 다르면 **모든 Bedrock 호출이 차단** 된다 — B1 배포·V10 PASS 뒤에만,
+       버전을 올릴 때는 env 와 이 값을 같은 창에서 바꾼다. 빈 값 = 강제 없음.
+  EOT
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.required_guardrail_arn == "" || can(regex("^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:[0-9]{12}:guardrail/[a-z0-9]+:[0-9]+$", var.required_guardrail_arn))
+    error_message = "required_guardrail_arn 은 비어 있거나 arn:aws:bedrock:<region>:<account>:guardrail/<id>:<숫자 버전> 형식이어야 합니다(DRAFT 금지)."
+  }
+}

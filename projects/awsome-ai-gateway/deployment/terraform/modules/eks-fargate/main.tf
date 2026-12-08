@@ -30,7 +30,7 @@ module "eks" {
   subnet_ids = var.private_subnet_ids
 
   # Fargate Profile 정의 — 네임스페이스별 매핑
-  fargate_profiles = {
+  fargate_profiles = merge({
     # kube-system 전체 (CoreDNS, ALB Controller, 기타 애드온)
     # 특정 label 만 매칭하면 ALB Controller 같은 다른 kube-system Pod 가 Pending.
     kube-system = {
@@ -70,7 +70,15 @@ module "eks" {
       subnet_ids = var.private_subnet_ids
       tags       = var.tags
     }
-  }
+    }, length(var.extra_fargate_namespaces) == 0 ? {} : {
+    # 부가 워크로드(예: 테스트용 IdP) — var.extra_fargate_namespaces 가 비어 있으면 생성 안 함
+    extra = {
+      name       = "extra"
+      selectors  = [for ns in var.extra_fargate_namespaces : { namespace = ns }]
+      subnet_ids = var.private_subnet_ids
+      tags       = var.tags
+    }
+  })
 
   # EKS add-on (Fargate 호환)
   # resolve_conflicts_on_update=OVERWRITE 필수.

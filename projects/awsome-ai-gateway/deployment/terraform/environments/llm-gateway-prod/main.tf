@@ -49,7 +49,7 @@ module "eks" {
   #    좁히는 것은 kubectl 접근 경로(운영자 IP/CI/VPN)를 확정해야 하는 별개 결정이므로
   #    이 커밋에서는 값을 바꾸지 않고 사실만 명시한다. 좁힐 때는 EKS access entry 로
   #    잠금 상태를 먼저 확인할 것(잘못 좁히면 클러스터 관리 접근이 끊긴다).
-  public_access_cidrs = ["0.0.0.0/0"]
+  public_access_cidrs = var.eks_public_access_cidrs
 
   application_namespace = var.application_namespace
   access_entries        = var.eks_access_entries
