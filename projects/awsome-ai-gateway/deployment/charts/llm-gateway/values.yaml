@@ -548,6 +548,16 @@ gatewayProxy:
     # 하나로 유지된다.
     BODY_LOG_S3_BUCKET: ""
 
+    # ── Bedrock Guardrail 전달. GUARDRAIL_ID 가 비어 있으면 완전 비활성(Bedrock 호출이 기존과 바이트 동일). ──
+    # 값은 가드레일 생성 결과의 ID 와 숫자 버전(DRAFT 금지). 즉시 롤백 = GUARDRAIL_ID: "" 로 helm upgrade.
+    # IAM 조건키(bedrock:GuardrailIdentifier)로 강제하는 경우 이 버전과 조건키 버전이 다르면 모든 Bedrock 호출이 거부된다.
+    GUARDRAIL_ID: ""
+    GUARDRAIL_VERSION: ""
+    GUARDRAIL_MODE: "latest_user"      # latest_user(마지막 user 텍스트만 평가) | full(요청 전문)
+    GUARDRAIL_STREAM_MODE: "sync"      # sync(마스킹 보장) | async
+    GUARDRAIL_FAIL_MODE: "closed"      # closed(오류 그대로) | open(가드레일 오류만 가드레일 없이 1회 재시도)
+    GUARDRAIL_TRACE: "disabled"        # disabled | enabled | enabled_full — trace 는 응답에서 제거되고 요약만 로그
+
 # ----------------------------------------------------------------------------
 # Admin API (U2, control-plane) — 관리자 REST API + VK 발급
 # ----------------------------------------------------------------------------
