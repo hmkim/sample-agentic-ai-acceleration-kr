@@ -193,6 +193,12 @@ curl -sS -X PUT "https://<api host>/admin/budgets/team/<TEAM_ID>" -H "Authorizat
   -H 'Content-Type: application/json' -d '{"max_budget_usd":20,"policy":"HARD_BLOCK"}'
 ```
 
+### 단일 계정 배포: cross-account 역할 비우기
+
+migration 은 `model.routing_profiles` 에 client 별 cross-account 역할 ARN(예시 계정 번호)을 넣는다. Bedrock 을 게이트웨이와 같은 계정에서만 쓰는 배포에는 그 역할이 없어서, gateway-proxy 가 Claude Code 요청마다 STS AssumeRole 을 시도했다가 실패한 뒤 같은 계정으로 폴백한다. 호출은 성공하지만 요청마다 경고 로그(`account_credentials_assume_failed`, `bedrock_xacct_resolve_failed_fallback_inaccount`)가 남는다.
+
+`values-eks-fargate-closed.yaml` 은 `migration.singleAccount: true` 로 이를 막는다. migration Job 이 `alembic upgrade head` 뒤에 그 역할을 NULL 로 되돌린다. 이미 떠 있는 배포에서 처음 켰다면 gateway-proxy 의 라우팅 캐시(5분) 뒤에 반영된다. 다른 계정의 Bedrock 을 쓰는 구성으로 바꿀 때는 이 값을 `false` 로 되돌리고 `docs/guides/IRSA-SETUP.md` 의 절차를 따른다.
+
 ## 7. 모델 호출이 처리되는 리전
 
 `/v1/messages` 의 기본 별칭은 provider model id 가 `global.anthropic.*`(전역 교차 리전 추론 프로파일)라서, 서울 VPC 엔드포인트로 들어간 호출도 다른 리전에서 처리될 수 있다. 실제 처리 리전은 CloudTrail `InvokeModel` 이벤트의 `additionalEventData.inferenceRegion` 으로 확인하고, 게이트웨이의 `usage.usage_logs.bedrock_request_id` 와 CloudTrail `requestID` 로 요청을 맞춘다.

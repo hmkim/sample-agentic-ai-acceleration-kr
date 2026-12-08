@@ -193,6 +193,7 @@ notificationWorker:
 scheduler:
   resources: { requests: { cpu: 250m, memory: 512Mi } }
 migration:
+  singleAccount: true # 이 구성은 Bedrock 을 같은 계정에서만 쓴다 (values.yaml 의 설명 참고)
   enabled: true
   waitForSecret:
     # Docker Hub 원본(digest 고정)의 사내 레지스트리 사본. 배포 자리 파일에서 레지스트리 주소를 넣는다.

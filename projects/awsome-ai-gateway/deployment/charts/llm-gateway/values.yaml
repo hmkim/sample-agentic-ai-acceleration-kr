@@ -362,6 +362,12 @@ observability:
 # ----------------------------------------------------------------------------
 migration:
   enabled: true
+  # Bedrock 을 게이트웨이와 **같은 AWS 계정**에서만 쓰는 배포면 true.
+  # migration 이 넣는 routing_profiles 의 cross-account 역할(다른 계정의 역할 ARN)을 NULL 로 되돌려
+  # gateway-proxy 가 요청마다 실패하는 STS AssumeRole 을 시도하지 않게 한다(db/run_migration.sh).
+  # terraform 에서 cowork_role_arn / claude_code_374_role_arn 을 "" 로 둔 배포가 여기에 해당한다.
+  # 멀티계정 배포(기본)는 false 로 둔다.
+  singleAccount: false
   image:
     repository: "llm-gateway/migration"
     tag: "1.0.52-head0033"  # = 라이브(dev·prod). alembic head 0033
