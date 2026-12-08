@@ -386,6 +386,39 @@ kubectl -n llm-gateway logs deploy/llm-gateway-admin-api | grep oidc.console_sso
 
 ---
 
+## 8. 로그인 이벤트 로그 (`oidc.exchange`)
+
+`POST /v1/auth/exchange`(gateway-cli 로그인)는 호출마다 admin-api 로그에 이벤트 한 줄을 남깁니다. 누가, 언제, 어디서, 어떤 결과로 로그인했는지 CloudWatch Logs에서 조회할 수 있습니다. `audit.audit_logs`는 가상 키 발급(성공)만 기록하므로, 거부된 시도와 IdP 장애는 이 로그에서만 보입니다.
+
+| 필드 | 값 |
+|---|---|
+| `result` | `ok`, `denied`, `error` |
+| `reason` | 성공이면 `None`. 거부는 `invalid_token`, `missing_claim`, `not_provisionable:required_group_missing`, `no_matching_team_group`, `user_deactivated`. IdP 장애는 `idp_unavailable` |
+| `sso_subject`, `email` | 토큰에서 신원을 읽은 뒤에만 채워집니다. 토큰 검증이 실패하면 `None`입니다 |
+| `client` | 요청의 `device_name` |
+| `ip` | `X-Forwarded-For`의 마지막 값(로드밸런서가 덧붙인 접속 주소). 헤더가 없으면 접속 소켓 주소 |
+| `request_id` | `x-request-id` 헤더 |
+
+토큰과 가상 키는 기록하지 않습니다.
+
+admin-api는 structlog 기본 출력(`key=value`)을 사용합니다. 차트의 `LOG_FORMAT` 값은 gateway-proxy만 읽고 admin-api는 읽지 않으므로 JSON 로그가 아닙니다. 아래 Logs Insights 쿼리는 이 형식 기준입니다.
+
+```
+fields @timestamp, @message
+| filter @message like "oidc.exchange"
+| parse @message / result=(?<result>\S+)/
+| parse @message / reason=(?<reason>'[^']*'|\S+)/
+| parse @message / email=(?<email>\S+)/
+| parse @message / sso_subject=(?<sso_subject>\S+)/
+| parse @message / ip=(?<ip>\S+)/
+| parse @message / client=(?<client>\S+)/
+| stats count() by email, result, reason
+```
+
+이메일은 개인정보입니다. CloudWatch Logs 데이터 보호 정책으로 마스킹하는 배포에서는 `logs:Unmask` 권한이 있는 역할만 원문을 봅니다.
+
+---
+
 ## ✅ 완료 체크리스트
 
 - [ ] terraform output 의 cognito_* 값 모두 정상
