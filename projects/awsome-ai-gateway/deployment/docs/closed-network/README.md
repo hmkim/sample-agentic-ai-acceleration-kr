@@ -177,6 +177,7 @@ IdP 장애 시 영향: 이미 받은 가상 키는 계속 동작하고, 새 로�
 - 기록 대상: 요청의 `document`(이름 = `title`)·`image` 블록(IN), 모델이 내보낸 `tool_use` 중 허용목록 도구(`Read`, `Write`, `Edit` 등)의 경로(OUT). 대화 이력에 다시 실려 온 `tool_use` 는 기록하지 않는다.
 - 조회(ADMIN): `GET /admin/monitoring/files?start=<ISO8601>&kind=tool_write`, `GET /admin/monitoring/requests/<request_id>/files`. `request_id` 는 게이트웨이 응답 헤더 `x-request-id` 값이다(클라이언트가 보낸 값이 아니다).
 - 끄면 행이 생기지 않고 요청은 그대로 처리된다. 잘못된 도구 인자(경로가 숫자·배열)는 건너뛰고 요청은 성공한다.
+- 한계: 모델이 셸 도구(`Bash`)로 파일을 만들거나 고치면(`echo ... > file` 등) 허용목록에 없는 도구라 행이 남지 않는다. 같은 요청에서 `Write`/`Edit` 를 쓰면 기록된다. 어떤 도구가 쓰였는지는 Claude Code 화면의 도구 이름(`Write(...)`, `Edit(...)`, `Bash(...)`)으로 확인한다. 셸 명령 기록은 별도 기능이다.
 - Claude Code 로 확인: VPN 에 붙은 PC 에서 게이트웨이 키로 Claude Code 를 실행해 파일 하나를 읽고 쓰게 한 뒤, 관리자 계정으로 `GET /admin/monitoring/files?start=<방금 전 시각>` 을 호출한다. `kind=tool_read`(`tool_name=Read`)와 `kind=tool_write`(`tool_name=Write` 또는 `Edit`, `size_bytes`·`sha256` 은 쓴 내용 기준) 행이 사용자·팀과 함께 보여야 한다.
 
 ### 6.3 로그인 이벤트 (`oidc.exchange`)
@@ -197,7 +198,7 @@ curl -sS -X PUT "https://<api host>/admin/budgets/team/<TEAM_ID>" -H "Authorizat
 
 migration 은 `model.routing_profiles` 에 client 별 cross-account 역할 ARN(예시 계정 번호)을 넣는다. Bedrock 을 게이트웨이와 같은 계정에서만 쓰는 배포에는 그 역할이 없어서, gateway-proxy 가 Claude Code 요청마다 STS AssumeRole 을 시도했다가 실패한 뒤 같은 계정으로 폴백한다. 호출은 성공하지만 요청마다 경고 로그(`account_credentials_assume_failed`, `bedrock_xacct_resolve_failed_fallback_inaccount`)가 남는다.
 
-`values-eks-fargate-closed.yaml` 은 `migration.singleAccount: true` 로 이를 막는다. migration Job 이 `alembic upgrade head` 뒤에 그 역할을 NULL 로 되돌린다. 이미 떠 있는 배포에서 처음 켰다면 gateway-proxy 의 라우팅 캐시(5분) 뒤에 반영된다. 다른 계정의 Bedrock 을 쓰는 구성으로 바꿀 때는 이 값을 `false` 로 되돌리고 `docs/guides/IRSA-SETUP.md` 의 절차를 따른다.
+`values-eks-fargate-closed.yaml` 은 `migration.singleAccount: true` 로 이를 막는다. migration Job 이 `alembic upgrade head` 뒤에 그 역할을 NULL 로 되돌린다. 이미 떠 있는 배포에서 처음 켰다면 gateway-proxy 의 라우팅 캐시(5분) 뒤에 반영된다. 이 값을 켠 뒤 `claude-code` 로 분류된 요청(User-Agent `claude-cli/...`)은 두 경고 로그 없이 200 으로 처리된다. `cowork` 프로파일은 Mantle 백엔드라 이 역할과 무관하게 Mantle 엔드포인트로 나가야 하며, 닫힌 망에서는 그 연결이 막혀 있으면 502 가 난다. 다른 계정의 Bedrock 을 쓰는 구성으로 바꿀 때는 이 값을 `false` 로 되돌리고 `docs/guides/IRSA-SETUP.md` 의 절차를 따른다.
 
 ## 7. 모델 호출이 처리되는 리전
 
