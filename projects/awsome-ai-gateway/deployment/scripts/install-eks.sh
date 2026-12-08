@@ -456,6 +456,15 @@ helm_install() {
         --set-string "adminApi.serviceAccount.annotations.eks\.amazonaws\.com/role-arn=${ADMIN_API_ROLE_ARN}"
     )
 
+    # migration Job 이 쓰는 master 비밀번호는 RDS 관리형 시크릿(rds!cluster-<uuid>)에서 직접 읽는다.
+    # 그 이름은 클러스터마다 다르므로 values 파일의 값(다른 배포의 uuid)을 그대로 쓰면
+    # ExternalSecret llm-gateway-db 가 SecretSyncedError 로 남고, migration initContainer 가
+    # Secret 을 기다리다 DeadlineExceeded → 설치 전체가 롤백된다. terraform output 의 ARN 을
+    # 넣어 준다(Secrets Manager 는 SecretId 로 ARN 을 받는다).
+    if [ -n "${AURORA_SECRET_ARN:-}" ] && [ "$AURORA_SECRET_ARN" != "null" ]; then
+        SET_ARGS+=(--set-string "database.external.masterPasswordRemoteKey=${AURORA_SECRET_ARN}")
+    fi
+
     # OIDC (Cognito) — terraform 에서 만든 경우 자동 주입
     if [ -n "${COGNITO_ISSUER_URL}" ]; then
         SET_ARGS+=(
