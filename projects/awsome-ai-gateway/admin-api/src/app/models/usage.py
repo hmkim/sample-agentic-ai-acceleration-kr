@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, SmallInteger, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -98,6 +98,36 @@ class UsageLog(Base):
     # simply never selects it — so admin-api could not read the join key at all while
     # every test passed. No migration needed; this is pure mirror drift.
     bedrock_request_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+# ── RequestFile (Admin API: READ ONLY, cost-recorder-worker writes) ──
+
+
+class RequestFile(Base):
+    """요청 한 건에 딸린 파일 이벤트 한 줄(마이그레이션 0046). 내용은 저장하지 않는다.
+
+    direction: IN(모델에 보낸 document/image) | OUT(모델이 낸 읽기/쓰기 tool_use).
+    kind: document | image | tool_read | tool_write. name 에는 사용자의 로컬 경로가 들어갈 수 있다.
+    """
+
+    __tablename__ = "request_files"
+    __table_args__ = {"schema": "usage"}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(128), ForeignKey("usage.usage_logs.request_id"), nullable=False)
+    seq: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    direction: Mapped[str] = mapped_column(String(3), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    media_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tool_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    team_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    client: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 # ── ROIAggregation ──
