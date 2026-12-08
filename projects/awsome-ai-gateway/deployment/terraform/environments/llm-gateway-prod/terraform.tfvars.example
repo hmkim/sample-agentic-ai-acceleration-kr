@@ -75,6 +75,10 @@ bedrock_allowed_model_arns = [
 # ------------------------------------------------------------------------------
 # EKS 관리자 접근 (본인 IAM 유저/역할)
 # ------------------------------------------------------------------------------
+# EKS API 퍼블릭 엔드포인트 허용 CIDR (필수). terraform/helm/kubectl 을 실행하는 자리의
+# 공인 IP 를 /32 로 넣는다. [] 면 private-only. 0.0.0.0/0 은 거부된다.
+eks_public_access_cidrs = ["203.0.113.10/32"] # CHANGE_ME
+
 eks_access_entries = {
   developer = {
     # 예: "arn:aws:iam::123456789012:role/Customer-Developer"
